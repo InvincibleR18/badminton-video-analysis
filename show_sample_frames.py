@@ -2,7 +2,7 @@ import os
 
 import cv2
 
-from court_detection import sample_frames
+from utils import sample_frames
 
 VIDEO_PATH = "TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
 OUT_DIR = "out/samples"
