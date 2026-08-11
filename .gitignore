@@ -1,0 +1,11 @@
+venv/
+__pycache__/
+*.pyc
+.DS_Store
+.claude/
+
+# Raw dataset - large binary video data, not project source
+TrackNetV2_dataset/
+
+# Debug/intermediate pipeline output - regenerable by running the scripts
+out/
