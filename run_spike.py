@@ -49,6 +49,31 @@ def draw_infinite_line(image, a: float, b: float, c: float, color, thickness=2) 
         )
 
 
+def zoom_panels(image, points, half: int = 55, scale: int = 4):
+    """Crops around each point, magnified and laid out side by side."""
+    height, width = image.shape[:2]
+    panels = []
+    for i, (x, y) in enumerate(points):
+        cx, cy = int(round(x)), int(round(y))
+        x0, y0 = max(0, cx - half), max(0, cy - half)
+        crop = image[y0 : min(height, cy + half), x0 : min(width, cx + half)]
+        if crop.size == 0:
+            continue
+        panel = cv2.resize(crop, None, fx=scale, fy=scale,
+                           interpolation=cv2.INTER_NEAREST)
+        cv2.putText(panel, f"corner {i}", (8, 22), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6, (255, 255, 255), 2)
+        panels.append(cv2.copyMakeBorder(panel, 2, 2, 2, 2,
+                                         cv2.BORDER_CONSTANT, value=(60, 60, 60)))
+    tallest = max(p.shape[0] for p in panels)
+    padded = [
+        cv2.copyMakeBorder(p, 0, tallest - p.shape[0], 0, 0,
+                           cv2.BORDER_CONSTANT, value=(20, 20, 20))
+        for p in panels
+    ]
+    return np.hstack(padded)
+
+
 def main():
     bg_dir = f"{OUT_DIR}/background"
     frames = sample_frames(VIDEO_PATH, n_samples=40, start_frac=0.55, end_frac=0.95)
@@ -127,10 +152,17 @@ def main():
             overlay, [projected.round().astype(np.int32)], False, (0, 255, 255), 1
         )
     for i, (x, y) in enumerate(court.corners):
-        cv2.circle(overlay, (int(round(x)), int(round(y))), 7, (0, 0, 255), -1)
+        cv2.circle(overlay, (int(round(x)), int(round(y))), 6, (0, 0, 255), -1)
         cv2.putText(overlay, str(i), (int(x) + 10, int(y)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+    cv2.putText(overlay, "yellow = predicted from homography, white = real paint",
+                (18, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
     cv2.imwrite(f"{court_dir}/court.png", overlay)
+
+    # Magnified corners, so any gap between prediction and paint is visible
+    # rather than lost in a 1px line at full frame scale.
+    cv2.imwrite(f"{court_dir}/court_corners_zoom.png",
+                zoom_panels(overlay, court.corners, half=55, scale=4))
 
     far, near, left, right = court.boundary_lines
     print(f"saved {court_dir}/court.png")
