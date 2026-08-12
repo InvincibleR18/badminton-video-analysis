@@ -1,3 +1,4 @@
+import csv
 import os
 
 import cv2
@@ -9,6 +10,9 @@ from court_detection import (
     create_line_mask_by_local_contrast,
     detect_line_segments_hough,
     merge_collinear_segments,
+    select_court_boundary,
+    court_model_lines,
+    CourtCalibrationError,
 )
 
 VIDEO_PATH = "TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
@@ -82,12 +86,60 @@ def main():
         )
     cv2.imwrite(f"{lines_dir}/merged_lines.png", merged_overlay)
     print(f"saved {lines_dir}/merged_lines.png ({len(merged)} lines)")
-    for i, line in enumerate(merged):
-        angle = np.degrees(np.arctan2(-line.a, line.b)) % 180
-        print(
-            f"  line {i:2d}: angle={angle:6.1f} deg  "
-            f"segments={line.n_segments:3d}  support={line.support_px:7.1f}px"
+
+    csv_path = f"{lines_dir}/merged_lines.csv"
+    with open(csv_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            ["index", "angle_deg", "x1", "y1", "x2", "y2", "length_px",
+             "n_segments", "support_px", "coverage", "a", "b", "c"]
         )
+        for i, line in enumerate(merged):
+            (x1, y1), (x2, y2) = line.extent
+            writer.writerow([
+                i,
+                round(np.degrees(np.arctan2(-line.a, line.b)) % 180, 2),
+                round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1),
+                round(float(np.hypot(x2 - x1, y2 - y1)), 1),
+                line.n_segments,
+                round(line.support_px, 1),
+                round(line.coverage, 3),
+                round(line.a, 6), round(line.b, 6), round(line.c, 3),
+            ])
+    print(f"saved {csv_path}")
+
+    court_dir = f"{OUT_DIR}/court"
+    os.makedirs(court_dir, exist_ok=True)
+    court = select_court_boundary(merged, mask)
+
+    overlay = bg.copy()
+    for axis, value, start, end in court_model_lines():
+        steps = np.linspace(start, end, 60)
+        pts = (
+            np.column_stack([np.full(60, value), steps])
+            if axis == "x"
+            else np.column_stack([steps, np.full(60, value)])
+        )
+        projected = cv2.perspectiveTransform(
+            pts.reshape(-1, 1, 2).astype(np.float64), court.homography
+        ).reshape(-1, 2)
+        cv2.polylines(
+            overlay, [projected.round().astype(np.int32)], False, (0, 255, 255), 1
+        )
+    for i, (x, y) in enumerate(court.corners):
+        cv2.circle(overlay, (int(round(x)), int(round(y))), 7, (0, 0, 255), -1)
+        cv2.putText(overlay, str(i), (int(x) + 10, int(y)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+    cv2.imwrite(f"{court_dir}/court.png", overlay)
+
+    far, near, left, right = court.boundary_lines
+    print(f"saved {court_dir}/court.png")
+    print(f"  score={court.score:.1%}  runner-up={court.runner_up_score:.1%}")
+    print(f"  far boundary   y~{(far.extent[0][1] + far.extent[1][1]) / 2:.1f}")
+    print(f"  near boundary  y~{(near.extent[0][1] + near.extent[1][1]) / 2:.1f}")
+    print(f"  corners (far-L, far-R, near-R, near-L):")
+    for x, y in court.corners:
+        print(f"    ({x:7.1f}, {y:7.1f})")
 
 
 if __name__ == "__main__":
