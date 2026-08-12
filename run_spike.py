@@ -3,7 +3,11 @@ import os
 import cv2
 
 from utils import sample_frames
-from court_detection import isolate_static_background, create_white_line_mask
+from court_detection import (
+    isolate_static_background,
+    create_white_line_mask,
+    detect_line_segments,
+)
 
 VIDEO_PATH = "TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
 OUT_DIR = "out"
@@ -29,6 +33,15 @@ def main():
     mask = create_white_line_mask(bg)
     cv2.imwrite(f"{mask_dir}/mask.png", mask)
     print(f"saved {mask_dir}/mask.png")
+
+    lines_dir = f"{OUT_DIR}/lines"
+    os.makedirs(lines_dir, exist_ok=True)
+    segments = detect_line_segments(mask)
+    overlay = bg.copy()
+    for x1, y1, x2, y2 in segments:
+        cv2.line(overlay, (x1, y1), (x2, y2), (0, 0, 255), 2)
+    cv2.imwrite(f"{lines_dir}/lines.png", overlay)
+    print(f"saved {lines_dir}/lines.png ({len(segments)} segments)")
 
 
 if __name__ == "__main__":
