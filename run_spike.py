@@ -1,12 +1,14 @@
 import os
 
 import cv2
+import numpy as np
 
 from utils import sample_frames
 from court_detection import (
-    isolate_static_background,
-    create_white_line_mask,
-    detect_line_segments,
+    isolate_static_background_median,
+    create_line_mask_by_local_contrast,
+    detect_line_segments_hough,
+    merge_collinear_segments,
 )
 
 VIDEO_PATH = "TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
@@ -19,29 +21,73 @@ def save_frames(frames, out_dir: str, prefix: str) -> None:
         cv2.imwrite(f"{out_dir}/{prefix}_{i:02d}.png", frame)
 
 
+def draw_infinite_line(image, a: float, b: float, c: float, color, thickness=2) -> None:
+    """Draw a*x + b*y + c = 0 clipped to the image borders."""
+    height, width = image.shape[:2]
+    points = []
+    if abs(b) > 1e-9:
+        for x in (0.0, width - 1.0):
+            points.append((x, -(a * x + c) / b))
+    if abs(a) > 1e-9:
+        for y in (0.0, height - 1.0):
+            points.append((-(b * y + c) / a, y))
+    inside = [
+        p for p in points if -1 <= p[0] <= width and -1 <= p[1] <= height
+    ]
+    if len(inside) >= 2:
+        p0, p1 = inside[0], inside[-1]
+        cv2.line(
+            image,
+            (int(round(p0[0])), int(round(p0[1]))),
+            (int(round(p1[0])), int(round(p1[1]))),
+            color,
+            thickness,
+        )
+
+
 def main():
     bg_dir = f"{OUT_DIR}/background"
     frames = sample_frames(VIDEO_PATH, n_samples=40, start_frac=0.55, end_frac=0.95)
     save_frames(frames, f"{bg_dir}/inputs", "input_frame")
 
-    bg = isolate_static_background(frames)
+    bg = isolate_static_background_median(frames)
     cv2.imwrite(f"{bg_dir}/background.png", bg)
     print(f"saved {bg_dir}/background.png + {len(frames)} input frames to {bg_dir}/inputs/")
 
     mask_dir = f"{OUT_DIR}/mask"
     os.makedirs(mask_dir, exist_ok=True)
-    mask = create_white_line_mask(bg)
+    mask = create_line_mask_by_local_contrast(bg)
     cv2.imwrite(f"{mask_dir}/mask.png", mask)
     print(f"saved {mask_dir}/mask.png")
 
     lines_dir = f"{OUT_DIR}/lines"
     os.makedirs(lines_dir, exist_ok=True)
-    segments = detect_line_segments(mask)
+    segments = detect_line_segments_hough(mask)
     overlay = bg.copy()
     for x1, y1, x2, y2 in segments:
         cv2.line(overlay, (x1, y1), (x2, y2), (0, 0, 255), 2)
     cv2.imwrite(f"{lines_dir}/lines.png", overlay)
     print(f"saved {lines_dir}/lines.png ({len(segments)} segments)")
+
+    merged = merge_collinear_segments(segments, mask)
+    merged_overlay = bg.copy()
+    for line in merged:
+        (x1, y1), (x2, y2) = line.extent
+        cv2.line(
+            merged_overlay,
+            (int(round(x1)), int(round(y1))),
+            (int(round(x2)), int(round(y2))),
+            (0, 255, 255),
+            2,
+        )
+    cv2.imwrite(f"{lines_dir}/merged_lines.png", merged_overlay)
+    print(f"saved {lines_dir}/merged_lines.png ({len(merged)} lines)")
+    for i, line in enumerate(merged):
+        angle = np.degrees(np.arctan2(-line.a, line.b)) % 180
+        print(
+            f"  line {i:2d}: angle={angle:6.1f} deg  "
+            f"segments={line.n_segments:3d}  support={line.support_px:7.1f}px"
+        )
 
 
 if __name__ == "__main__":

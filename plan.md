@@ -23,3 +23,7 @@ Step 1
 
 Notes
 - For quote line detection, there are two methods: LSD and Hough transform. LSD is much faster and can be advantageous for real-time or per-frame video processing, but Hough transform tolerates some gap or exclusion in the court boundary pixels or image. We can consider trying out LSD later on for speed advantage if needed. 
+
+
+Questions/decisions for later
+- Should we detect and maintain the court boundaries in pixel terms or coordinate terms? 
