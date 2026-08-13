@@ -18,7 +18,7 @@ Cases
 1. Easy
     a. A player has won by hitting a clean shot into the court of the opponent's side, and the shuttle has hit towards the court center away from the lines.
 
-Step 1
+Steps
 1. First, we will only solve for the easy case, that is, 1a in cases. First, let's tackle the code detection. 
 
 Notes
@@ -27,3 +27,4 @@ Notes
 
 Questions/decisions for later
 - Should we detect and maintain the court boundaries in pixel terms or coordinate terms? 
+- In the bottom left corner, there is a slight deviation in the diagnostic image, or basically the coat lines image, from the white paint. This might cause an issue, maybe in the homography, because the homography is slightly different. The shuttle or position prediction might also be different. 

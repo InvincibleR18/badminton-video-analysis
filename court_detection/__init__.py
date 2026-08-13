@@ -23,6 +23,9 @@ from .court_model import (
     BOUNDARY_CORNERS_M,
     VERIFICATION_LINES,
     court_model_lines,
+    net_foot_line,
+    NET_DISTANCE_M,
+    NET_HEIGHT_POSTS_M,
 )
 from .boundary import (
     Court,
@@ -43,6 +46,9 @@ __all__ = [
     "BOUNDARY_CORNERS_M",
     "VERIFICATION_LINES",
     "court_model_lines",
+    "net_foot_line",
+    "NET_DISTANCE_M",
+    "NET_HEIGHT_POSTS_M",
     "Court",
     "CourtCalibrationError",
     "intersect_lines",

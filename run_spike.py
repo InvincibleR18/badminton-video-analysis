@@ -12,6 +12,7 @@ from court_detection import (
     merge_collinear_segments,
     select_court_boundary,
     court_model_lines,
+    net_foot_line,
     CourtCalibrationError,
 )
 
@@ -151,12 +152,26 @@ def main():
         cv2.polylines(
             overlay, [projected.round().astype(np.int32)], False, (0, 255, 255), 1
         )
+    # The net's foot, in magenta: on the court plane, so the homography reaches
+    # it. It marks the halfway line dividing the near half from the far half.
+    axis, value, start, end = net_foot_line()
+    steps = np.linspace(start, end, 60)
+    pts = np.column_stack([steps, np.full(60, value)])
+    projected = cv2.perspectiveTransform(
+        pts.reshape(-1, 1, 2).astype(np.float64), court.homography
+    ).reshape(-1, 2)
+    cv2.polylines(overlay, [projected.round().astype(np.int32)], False, (255, 0, 255), 2)
+
     for i, (x, y) in enumerate(court.corners):
         cv2.circle(overlay, (int(round(x)), int(round(y))), 6, (0, 0, 255), -1)
         cv2.putText(overlay, str(i), (int(x) + 10, int(y)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
-    cv2.putText(overlay, "yellow = predicted from homography, white = real paint",
+    cv2.putText(overlay, "yellow = predicted court lines, white = real paint",
                 (18, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+    cv2.putText(overlay, "magenta = net FOOT (on the floor). net TOP is 1.55m up,",
+                (18, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 255), 2)
+    cv2.putText(overlay, "off the court plane, so this homography cannot place it.",
+                (18, 74), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 255), 2)
     cv2.imwrite(f"{court_dir}/court.png", overlay)
 
     # Magnified corners, so any gap between prediction and paint is visible
