@@ -24,6 +24,10 @@ nothing here should need changing as the code grows.
    date, say so before explaining anything else.
 7. **Stage files explicitly** rather than with broad staging commands, which sweep
    in changes you did not make and were not asked to commit.
+8. **Use simple language.** Explain a thing before naming it. Never state a number
+   or a comparison without saying what causes it. A term the reader cannot act on
+   should not be there. An explanation is for the reader to understand something,
+   not for the writer to show they read it.
 
 ## Code guidelines
 

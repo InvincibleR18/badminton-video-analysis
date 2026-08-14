@@ -23,3 +23,25 @@ def sample_frames(
             frames.append(frame)
     cap.release()
     return frames
+
+
+def read_all_frames(video_path: str) -> list[np.ndarray]:
+    """Every frame of the clip, in order.
+
+    sample_frames spreads a fixed number of samples over the clip, which is what
+    building a background image wants. Finding the shuttle wants the opposite:
+    consecutive frames, because a fast shuttle is barely visible in any single
+    frame and is identified by how it moves from one frame to the next.
+
+    Holds the whole clip in memory: about 1.8 GB for 650 frames of 1280x720.
+    Fine for one rally, not for a whole match.
+    """
+    cap = cv2.VideoCapture(video_path)
+    frames = []
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        frames.append(frame)
+    cap.release()
+    return frames

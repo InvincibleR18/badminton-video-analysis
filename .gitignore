@@ -9,3 +9,6 @@ TrackNetV2_dataset/
 
 # Debug/intermediate pipeline output - regenerable by running the scripts
 out/
+
+# Model weights - large binaries, downloaded not authored
+weights/

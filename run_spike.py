@@ -6,6 +6,7 @@ import numpy as np
 
 from utils import sample_frames
 from court_detection import (
+    BACKGROUND_SAMPLING,
     isolate_static_background_median,
     create_line_mask_by_local_contrast,
     detect_line_segments_hough,
@@ -17,7 +18,7 @@ from court_detection import (
 )
 
 VIDEO_PATH = "TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
-OUT_DIR = "out"
+OUT_DIR = "out/court_detection"
 
 
 def save_frames(frames, out_dir: str, prefix: str) -> None:
@@ -77,7 +78,7 @@ def zoom_panels(image, points, half: int = 55, scale: int = 4):
 
 def main():
     bg_dir = f"{OUT_DIR}/background"
-    frames = sample_frames(VIDEO_PATH, n_samples=40, start_frac=0.55, end_frac=0.95)
+    frames = sample_frames(VIDEO_PATH, **BACKGROUND_SAMPLING)
     save_frames(frames, f"{bg_dir}/inputs", "input_frame")
 
     bg = isolate_static_background_median(frames)

@@ -12,7 +12,7 @@ The stages run in order:
 Court geometry shared by the last two stages lives in court_model.
 """
 
-from .background import isolate_static_background_median
+from .background import BACKGROUND_SAMPLING, isolate_static_background_median
 from .line_mask import create_line_mask_by_local_contrast
 from .line_segments import detect_line_segments_hough
 from .line_merging import Line, merge_collinear_segments
@@ -35,6 +35,7 @@ from .boundary import (
 )
 
 __all__ = [
+    "BACKGROUND_SAMPLING",
     "isolate_static_background_median",
     "create_line_mask_by_local_contrast",
     "detect_line_segments_hough",
