@@ -28,6 +28,14 @@ nothing here should need changing as the code grows.
    or a comparison without saying what causes it. A term the reader cannot act on
    should not be there. An explanation is for the reader to understand something,
    not for the writer to show they read it.
+9. **A question must carry everything needed to answer it.** If the reader has to
+   reconstruct your reasoning before they can understand what is being asked, that
+   is not a question, it is a summary of your own thinking. Say what the reader
+   needs to know, then ask.
+10. **When offering a choice, describe each option so it can be compared**: what it
+    does, what it would cost to build, and what would make it fail *here*. A name,
+    a citation, or a summary of what you read is not a description, and a reader
+    cannot decide from it.
 
 ## Code guidelines
 

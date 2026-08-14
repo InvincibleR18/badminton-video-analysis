@@ -23,13 +23,33 @@ Approach
         b. When these two things happen in the near vicinity simultaneously, this means that the player has hit the shuttle, and its direction has switched. 
         c. Also, we can track when a shuttle hits the floor or some obstacle, because then it would stop in the trajectory or there would be some anomalous reaction. We can figure out on which side of the code this happened in order to predict who won.
 
+Rally terminal cases
+1. Receiver didn't respond
+    a. Shuttle landed outside valid bounds.
+    b. Shuttle landed inside valid bounds.
+    c. Shuttle hit receiver body
+    d. Shuttle hit into net
+2. During first serve, server screws up.
+3. Etc (like double hit, racket crosses net)
 
 Cases
-1. Easy
-    a. A player has won by hitting a clean shot into the court of the opponent's side, and the shuttle has hit towards the court center away from the lines.
+- Easy: 1a and 1b
+
+Requirements (for 1a and 1b)
+1. Court bounds
+2. Landing event (first time shuttle hits floor after rally starts)
+    a. shuttle speed and direction changed abruptly
+    b. shuttle direction changed a little (not completely reversed)
+3. Who hit the shuttle last before landing event? - Keep track of the direction of play in the rally by toggling the last hitter using below info
+    a. player swinged racket
+    b. racket contact with shuttle
+    c. shuttle direction and speed changed abruptly
+    d. shuttle direction reversed
+    e. all of the above happened simultaneously
+
 
 Steps
-1. First, we will only solve for the easy case, that is, 1a in cases. First, let's tackle the court detection. 
+1. First, we will only solve for the easy cases. First, let's tackle the court detection. 
 2. Next, we will do shuttle detection.
 3. We will figure out from which side of the court to which side the shuttle is heading. 
 
@@ -41,3 +61,4 @@ Questions/decisions for later
 - Should we detect and maintain the court boundaries in pixel terms or coordinate terms?  - coordinate terms (the scaling might be decided)
 - In the bottom left corner, there is a slight deviation in the diagnostic image, or basically the coat lines image, from the white paint. This might cause an issue, maybe in the homography, because the homography is slightly different. The shuttle or position prediction might also be different. 
 - The tracknet takes in eight adjacent frames at a time and returns output for those. Currently, we are sliding those 8 frames one frame at a time. Each frame, in a way, is processed eight times across 8 windows, and we take the average across the 8 windows. This is computationally more time-consuming but is more accurate. If required, in the future we can change that to make it faster. 
+- For shuttle hit detection for 3c and 3d in requirements, we can try open weight models that are available and check if they give better results. 
