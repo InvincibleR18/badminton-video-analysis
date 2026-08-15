@@ -5,9 +5,20 @@ import os
 
 import cv2
 
+from court_detection import (
+    BACKGROUND_SAMPLING,
+    Court,
+    CourtCalibrationError,
+    create_line_mask_by_local_contrast,
+    detect_line_segments_hough,
+    draw_court_lines,
+    isolate_static_background_median,
+    merge_collinear_segments,
+    select_court_boundary,
+)
 from hit_detection import find_events
 from shuttle_detection import ShuttlePeak
-from utils import read_all_frames, read_shuttle_track
+from utils import read_all_frames, read_shuttle_track, sample_frames
 
 VIDEO_PATH = "TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
 # Written by run_shuttle.py. Reused rather than re-running the network, which takes
@@ -50,13 +61,39 @@ def write_hits_csv(path, events, candidates, track) -> None:
                           round(c.confidence, 4), int(c.selected)])
 
 
-def review_frame(frame, peak: ShuttlePeak, label: str | None):
+def find_court(video_path: str) -> Court | None:
+    """The court for this clip, or None if the lines do not support one.
+
+    None is a normal outcome, not a failure to handle later: a clip whose court
+    cannot be found still gets its review video, because a clip the pipeline
+    struggles with is exactly the one worth watching.
+    """
+    background = isolate_static_background_median(
+        sample_frames(video_path, **BACKGROUND_SAMPLING)
+    )
+    mask = create_line_mask_by_local_contrast(background)
+    merged = merge_collinear_segments(detect_line_segments_hough(mask), mask)
+    try:
+        return select_court_boundary(merged, mask)
+    except CourtCalibrationError as error:
+        print(f"no court: {error}")
+        return None
+
+
+def review_frame(frame, peak: ShuttlePeak, label: str | None,
+                 court: Court | None = None):
     """One video frame with what the pipeline thinks drawn on it.
 
     Full size rather than the network's 512x288, because the shuttle is a few pixels
     across and a shrunken frame cannot be used to check a call by eye.
+
+    The court goes on underneath the shuttle so one video answers both questions at
+    once - where the shuttle was, and where it was relative to the court - rather
+    than needing this video and court.png side by side.
     """
     panel = frame.copy()
+    if court is not None:
+        draw_court_lines(panel, court)
     x, y = int(round(peak.x)), int(round(peak.y))
     cv2.circle(panel, (x, y), 14, RED, 2)
     cv2.putText(panel, f"{peak.confidence:.2f}", (x + 20, y + 5),
@@ -78,6 +115,7 @@ def main():
     height, width = frames[0].shape[:2]
     print(f"read {len(frames)} frames of {width}x{height} at {fps:.2f} fps, "
           f"{len(track)} tracked positions")
+    court = find_court(VIDEO_PATH)
 
     events, candidates = find_events(track, fps, width, height)
     write_hits_csv(f"{OUT_DIR}/hits.csv", events, candidates, track)
@@ -93,7 +131,7 @@ def main():
     writer = cv2.VideoWriter(f"{OUT_DIR}/hits.mp4",
                              cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
     for frame, peak in zip(frames, track):
-        writer.write(review_frame(frame, peak, labels.get(peak.frame)))
+        writer.write(review_frame(frame, peak, labels.get(peak.frame), court))
     writer.release()
     print(f"saved {OUT_DIR}/hits.mp4")
 

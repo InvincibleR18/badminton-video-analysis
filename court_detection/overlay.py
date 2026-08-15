@@ -37,6 +37,27 @@ def _project(homography: np.ndarray, axis: str, value: float,
     ).reshape(-1, 2)
 
 
+def draw_court_lines(image: np.ndarray, court: Court) -> np.ndarray:
+    """The court's painted lines in yellow and the net's foot in magenta, drawn
+    onto `image` in place.
+
+    Separate from draw_court_model_overlay because this version goes over every
+    frame of a review video, where the corner markers and the caption would be in
+    the way: the markers are red circles competing with the red circle round the
+    shuttle, and the caption sits across the far court where the play is.
+    """
+    for axis, value, start, end in court_model_lines():
+        projected = _project(court.homography, axis, value, start, end)
+        cv2.polylines(image, [projected.round().astype(np.int32)], False, YELLOW, 1)
+
+    # The net's foot, in magenta: on the court plane, so the homography reaches it.
+    # It marks the halfway line dividing the near half from the far half.
+    axis, value, start, end = net_foot_line()
+    projected = _project(court.homography, axis, value, start, end)
+    cv2.polylines(image, [projected.round().astype(np.int32)], False, MAGENTA, 2)
+    return image
+
+
 def draw_court_model_overlay(background: np.ndarray, court: Court) -> np.ndarray:
     """The court model drawn over the empty court, for comparison with the paint.
 
@@ -44,17 +65,7 @@ def draw_court_model_overlay(background: np.ndarray, court: Court) -> np.ndarray
     are drawn from the court's real dimensions through the homography, so anywhere
     they drift off the paint is where the homography is wrong.
     """
-    overlay = background.copy()
-    for axis, value, start, end in court_model_lines():
-        projected = _project(court.homography, axis, value, start, end)
-        cv2.polylines(overlay, [projected.round().astype(np.int32)], False, YELLOW, 1)
-
-    # The net's foot, in magenta: on the court plane, so the homography reaches it.
-    # It marks the halfway line dividing the near half from the far half.
-    axis, value, start, end = net_foot_line()
-    projected = _project(court.homography, axis, value, start, end)
-    cv2.polylines(overlay, [projected.round().astype(np.int32)], False, MAGENTA, 2)
-
+    overlay = draw_court_lines(background.copy(), court)
     for i, (x, y) in enumerate(court.corners):
         cv2.circle(overlay, (int(round(x)), int(round(y))), 6, RED, -1)
         cv2.putText(overlay, str(i), (int(x) + 10, int(y)),

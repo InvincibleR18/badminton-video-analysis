@@ -9,7 +9,8 @@ The three stages are independent and are kept that way here. Hit detection needs
 only the track, the frame rate and the frame size; finding the shuttle needs only
 the empty-court image, not the homography. So a clip whose court cannot be found
 still gets its shuttle and hit results, which is exactly the clip where seeing them
-matters.
+matters. The court reaches the hit stage only to be drawn on its review video, and
+that video is still written without one.
 
 Read multiple_outs/summary.csv first. Ten folders of pictures are not scannable; one
 table is.
@@ -28,6 +29,7 @@ import numpy as np
 
 from court_detection import (
     BACKGROUND_SAMPLING,
+    Court,
     CourtCalibrationError,
     create_line_mask_by_local_contrast,
     detect_line_segments_hough,
@@ -91,8 +93,12 @@ def clip_label(video_path: str) -> str:
     return f"{category.lower()}_{match}_{clip}"
 
 
-def run_court(background, out_dir: str, row: dict) -> None:
-    """Find the court and draw it over the empty court for checking by eye."""
+def run_court(background, out_dir: str, row: dict) -> Court | None:
+    """Find the court and draw it over the empty court for checking by eye.
+
+    Returned as well as drawn, because the hit stage draws the same court over its
+    review video.
+    """
     os.makedirs(out_dir, exist_ok=True)
     mask = create_line_mask_by_local_contrast(background)
     cv2.imwrite(f"{out_dir}/mask.png", mask)
@@ -107,7 +113,7 @@ def run_court(background, out_dir: str, row: dict) -> None:
         # mask.png above is the first thing to look at when it happens.
         row["court_ok"] = 0
         row["error"] = f"court: {error}"
-        return
+        return None
 
     overlay = draw_court_model_overlay(background, court)
     cv2.imwrite(f"{out_dir}/court.png", overlay)
@@ -116,6 +122,7 @@ def run_court(background, out_dir: str, row: dict) -> None:
     row["court_ok"] = 1
     row["court_score"] = round(court.score, 3)
     row["court_runner_up"] = round(court.runner_up_score, 3)
+    return court
 
 
 def run_shuttle(frames, background, out_dir: str, row: dict):
@@ -139,7 +146,7 @@ def run_shuttle(frames, background, out_dir: str, row: dict):
     return track
 
 
-def run_hits(frames, track, fps, out_dir: str, row: dict) -> None:
+def run_hits(frames, track, fps, court, out_dir: str, row: dict) -> None:
     """Find the hits and write the review video, as run_hits.py does for one clip."""
     os.makedirs(out_dir, exist_ok=True)
     height, width = frames[0].shape[:2]
@@ -155,7 +162,7 @@ def run_hits(frames, track, fps, out_dir: str, row: dict) -> None:
     writer = cv2.VideoWriter(f"{out_dir}/hits.mp4",
                              cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
     for frame, peak in zip(frames, track):
-        writer.write(review_frame(frame, peak, labels.get(peak.frame)))
+        writer.write(review_frame(frame, peak, labels.get(peak.frame), court))
     writer.release()
 
     at = [e.frame for e in events]
@@ -196,10 +203,12 @@ def process_clip(video_path: str) -> dict:
         return row
 
     # Each stage is guarded on its own, because the court failing says nothing
-    # about whether the shuttle can be found.
+    # about whether the shuttle can be found. A court of None only costs the hit
+    # video its court lines.
     try:
-        run_court(background, f"{out_dir}/court_detection", row)
+        court = run_court(background, f"{out_dir}/court_detection", row)
     except Exception:
+        court = None
         row["error"] = f"court: {traceback.format_exc(limit=1).strip()}"
 
     try:
@@ -210,7 +219,7 @@ def process_clip(video_path: str) -> dict:
         return row
 
     try:
-        run_hits(frames, track, fps, f"{out_dir}/hit_detection", row)
+        run_hits(frames, track, fps, court, f"{out_dir}/hit_detection", row)
     except Exception:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
             f"hits: {traceback.format_exc(limit=1).strip()}"
