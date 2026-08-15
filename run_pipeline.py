@@ -9,26 +9,28 @@ after the run that needed it.
 
 WHAT IT WRITES, per clip, under out/<clip>/:
 
-    review.mp4                the one video: court, shuttle, confidence, hits.
-                              Sits at the top rather than inside hit_detection
+    review.mp4                the one video: court, players, shuttle, confidence,
+                              hits. Sits at the top rather than inside hit_detection
                               because it is the answer, not a stage's working
     background/               the empty court, and the 40 frames it is a median of
     court_detection/          line mask, raw segments, merged lines, and the model
                               drawn over the paint
     shuttle_detection/        the track, and the network's heatmaps beside the
                               frames they came from
+    player_pose/              both players' joints, and an overlay video that is
+                              the only way to see whether near and far ever swap
     hit_detection/            every candidate frame with the numbers behind it,
                               and which ones became events
 
 and out/summary.csv across all clips. Read that first: ten folders of pictures are
 not scannable, one table is.
 
-TWO THINGS ARE CACHED, because the shuttle network takes minutes per clip and
-everything after it takes seconds. If out/<clip>/shuttle_detection/track.csv
-exists it is reused and the network is skipped, which also means heatmaps.mp4 is
-left as the first run wrote it - the heatmaps are far too large to keep on disk and
-are gone once the run that made them ends. Delete the clip's folder to force a
-fresh run of everything.
+THE TWO NETWORK STAGES ARE CACHED, because they take minutes per clip and
+everything after them takes seconds. If out/<clip>/shuttle_detection/track.csv or
+out/<clip>/player_pose/poses.csv exists it is reused and that network is skipped.
+For the shuttle that also means heatmaps.mp4 is left as the first run wrote it - the
+heatmaps are far too large to keep on disk and are gone once the run that made them
+ends. Delete the clip's folder to force a fresh run of everything.
 """
 
 from __future__ import annotations
@@ -55,6 +57,15 @@ from court_detection import (
     zoom_court_corners,
 )
 from hit_detection import find_events, hit_labels, review_frame
+from player_pose import (
+    PlayerPoses,
+    assign_near_far,
+    carry_forward_missing,
+    detect_person_boxes_yolox,
+    estimate_joints_rtmpose,
+    keep_boxes_on_court,
+    pose_frame,
+)
 from shuttle_detection import (
     MODEL_HEIGHT,
     MODEL_WIDTH,
@@ -63,8 +74,10 @@ from shuttle_detection import (
 )
 from utils import (
     read_all_frames,
+    read_player_poses,
     read_shuttle_track,
     sample_frames,
+    write_player_poses,
     write_shuttle_track,
 )
 
@@ -240,6 +253,66 @@ def run_shuttle(frames, background, fps: float, out_dir: str, row: dict):
     return track
 
 
+def run_poses(frames, court, fps: float, out_dir: str, row: dict):
+    """Find both players' joints in every frame, reusing them if already there.
+
+    Cached like the shuttle track and for the same reason: the two networks together
+    take minutes per clip while everything after them takes seconds.
+
+    The overlay is rewritten every run even when the poses are cached, because it
+    costs a few seconds and it is the only thing here anyone actually looks at.
+
+    The court is used but not required. Without it every detected person is passed to
+    the joint model and the two players are picked by image position instead, which
+    is worse - but a clip whose court was not found still needs its poses, and
+    n_on_court in the table shows when that happened by being the whole crowd.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    poses_path = f"{out_dir}/poses.csv"
+
+    if os.path.exists(poses_path):
+        players = read_player_poses(poses_path)
+        print("    poses: reusing cached poses")
+    else:
+        boxes_per_frame = detect_person_boxes_yolox(frames)
+        on_court = [keep_boxes_on_court(b, court) for b in boxes_per_frame]
+        people_per_frame = estimate_joints_rtmpose(frames, on_court)
+
+        assignments = []
+        for i, (kept, people) in enumerate(zip(on_court, people_per_frame)):
+            near, far = assign_near_far(people, court)
+            assignments.append(
+                PlayerPoses(frame=i, near=near, far=far, n_on_court=len(kept))
+            )
+        players = carry_forward_missing(assignments)
+        write_player_poses(poses_path, players)
+
+    height, width = frames[0].shape[:2]
+    writer = cv2.VideoWriter(f"{out_dir}/overlay.mp4",
+                             cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+    for frame, entry in zip(frames, players):
+        writer.write(pose_frame(frame, entry))
+    writer.release()
+
+    def seen(role: str) -> float:
+        """Frames where this player was actually detected, not carried over."""
+        return float(np.mean([
+            getattr(p, role) is not None and not getattr(p, f"{role}_carried")
+            for p in players
+        ]))
+
+    # The far player is small in frame and is where this stage fails first, so their
+    # confidence gets its own column rather than being averaged in with the near
+    # player's and hidden.
+    far_scores = [p.far.mean_joint_score for p in players
+                  if p.far is not None and not p.far_carried]
+    row["pose_near_seen"] = round(seen("near"), 3)
+    row["pose_far_seen"] = round(seen("far"), 3)
+    row["pose_far_conf"] = round(float(np.median(far_scores)), 3) if far_scores else ""
+    row["pose_on_court_median"] = int(np.median([p.n_on_court for p in players]))
+    return players
+
+
 def run_hits(track, fps: float, width: int, height: int, out_dir: str, row: dict):
     """Find the hits and record why each candidate frame passed or failed."""
     os.makedirs(out_dir, exist_ok=True)
@@ -266,14 +339,22 @@ def run_hits(track, fps: float, width: int, height: int, out_dir: str, row: dict
     return events
 
 
-def write_review_video(frames, track, events, court, fps: float, path: str) -> None:
-    """The one video that shows everything the pipeline currently knows."""
+def write_review_video(frames, track, events, court, players, fps: float,
+                       path: str) -> None:
+    """The one video that shows everything the pipeline currently knows.
+
+    players may be None when the pose stage failed, in which case this is the video
+    it always was. Every other stage is guarded the same way, for the same reason:
+    one stage falling over should cost its own output and nothing else.
+    """
     height, width = frames[0].shape[:2]
     labels = hit_labels(events)
+    by_frame = {p.frame: p for p in players} if players else {}
     writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps,
                              (width, height))
     for frame, peak in zip(frames, track):
-        writer.write(review_frame(frame, peak, labels.get(peak.frame), court))
+        writer.write(review_frame(frame, peak, labels.get(peak.frame), court,
+                                  by_frame.get(peak.frame)))
     writer.release()
 
 
@@ -333,8 +414,9 @@ def process_clip(video_path: str) -> dict:
         "clip": clip_label(video_path), "category": parts[-4], "match": parts[-3],
         "frames": "", "fps": "", "segments": "", "lines_found": "", "court_ok": "",
         "court_score": "", "court_runner_up": "", "shuttle_median_conf": "",
-        "shuttle_tracked_frac": "", "serve_frame": "", "n_events": "",
-        "event_frames": "", "smallest_gap": "", "error": "",
+        "shuttle_tracked_frac": "", "pose_near_seen": "", "pose_far_seen": "",
+        "pose_far_conf": "", "pose_on_court_median": "", "serve_frame": "",
+        "n_events": "", "event_frames": "", "smallest_gap": "", "error": "",
     }
     out_dir = f"{OUT_ROOT}/{row['clip']}"
 
@@ -367,9 +449,16 @@ def process_clip(video_path: str) -> dict:
         return row
 
     try:
+        players = run_poses(frames, court, fps, f"{out_dir}/player_pose", row)
+    except Exception:
+        players = None
+        row["error"] = (row["error"] + " | " if row["error"] else "") + \
+            f"poses: {traceback.format_exc(limit=1).strip()}"
+
+    try:
         events = run_hits(track, fps, width, height,
                           f"{out_dir}/hit_detection", row)
-        write_review_video(frames, track, events, court, fps,
+        write_review_video(frames, track, events, court, players, fps,
                            f"{out_dir}/review.mp4")
     except Exception:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
@@ -393,6 +482,8 @@ def main():
         rows.append(row)
         print(f"    court {row['court_ok'] or 'FAILED'} score={row['court_score']}  "
               f"shuttle conf={row['shuttle_median_conf']}  "
+              f"pose near/far seen={row['pose_near_seen']}/{row['pose_far_seen']} "
+              f"far conf={row['pose_far_conf']}  "
               f"serve={row['serve_frame']}  events={row['n_events']}  "
               f"{row['error']}")
 

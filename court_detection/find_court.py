@@ -5,7 +5,7 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
-from .court_model import BOUNDARY_CORNERS_M, _MODEL_ENDPOINTS
+from .court_dimensions import BOUNDARY_CORNERS_M, _MODEL_ENDPOINTS
 from .line_merging import Line
 
 

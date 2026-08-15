@@ -14,6 +14,7 @@ from __future__ import annotations
 import cv2
 
 from court_detection import Court, draw_court_lines
+from player_pose import PlayerPoses, draw_players
 from shuttle_detection import ShuttlePeak
 
 # A hit lasts one frame. The label is held slightly longer so it is not missed when
@@ -25,19 +26,26 @@ YELLOW = (0, 255, 255)
 
 
 def review_frame(frame, peak: ShuttlePeak, label: str | None,
-                 court: Court | None = None):
-    """One video frame with the court under it and the shuttle marked on it.
+                 court: Court | None = None, players: PlayerPoses | None = None):
+    """One video frame with the court under it, the players on it, and the shuttle
+    marked.
 
     Full size rather than the network's 512x288, because the shuttle is a few pixels
     across and a shrunken frame cannot be used to check a call by eye.
 
-    court is optional because a clip whose court cannot be found still needs this
-    picture - that is exactly the clip worth watching - and the shuttle and the hits
-    do not depend on the court in any case.
+    Drawn in that order deliberately: the court is scenery and goes at the bottom,
+    the players are drawn over it, and the shuttle and its label go on top so they
+    are never hidden behind a skeleton - the shuttle is the smallest thing here and
+    the one a call is checked against.
+
+    Both court and players are optional because a clip that lost either still needs
+    this picture, and that is exactly the clip worth watching.
     """
     panel = frame.copy()
     if court is not None:
         draw_court_lines(panel, court)
+    if players is not None:
+        draw_players(panel, players)
     x, y = int(round(peak.x)), int(round(peak.y))
     cv2.circle(panel, (x, y), 14, RED, 2)
     cv2.putText(panel, f"{peak.confidence:.2f}", (x + 20, y + 5),

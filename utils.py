@@ -1,8 +1,11 @@
+from __future__ import annotations
+
 import csv
 
 import cv2
 import numpy as np
 
+from player_pose import JOINT_NAMES, PersonPose, PlayerPoses
 from shuttle_detection import ShuttlePeak
 
 
@@ -77,3 +80,72 @@ def read_shuttle_track(path: str) -> list[ShuttlePeak]:
                         float(row["confidence"]))
             for row in csv.DictReader(f)
         ]
+
+
+# Two rows per frame, near then far, whether or not the player was found. A row per
+# player only when present would make a missing player indistinguishable from a
+# missing frame, and missing players are the thing this file is used to diagnose.
+_POSE_HEADER = (
+    ["frame", "role", "present", "carried", "n_on_court", "x1", "y1", "x2", "y2"]
+    + [f"{name}_{suffix}" for name in JOINT_NAMES for suffix in ("x", "y", "score")]
+)
+
+
+def write_player_poses(path: str, players: list[PlayerPoses]) -> None:
+    """Both players' joints for every frame, in the video's pixels.
+
+    Pixels rather than fractions of the frame, so this lines up with the shuttle
+    track and the court homography without conversion. The one model that wants
+    fractions converts them itself, where that requirement belongs.
+    """
+    with open(path, "w", newline="") as f:
+        out = csv.writer(f)
+        out.writerow(_POSE_HEADER)
+        for entry in players:
+            for role, person, carried in (
+                ("near", entry.near, entry.near_carried),
+                ("far", entry.far, entry.far_carried),
+            ):
+                row = [entry.frame, role, int(person is not None), int(carried),
+                       entry.n_on_court]
+                if person is None:
+                    out.writerow(row + [""] * (len(_POSE_HEADER) - len(row)))
+                    continue
+                row += [round(v, 1) for v in person.box]
+                for (x, y), score in zip(person.joints, person.joint_scores):
+                    row += [round(float(x), 1), round(float(y), 1), round(float(score), 4)]
+                out.writerow(row)
+
+
+def read_player_poses(path: str) -> list[PlayerPoses]:
+    """Read back what write_player_poses wrote.
+
+    The joint models take minutes per clip, the same as the shuttle network, so the
+    same caching argument applies: everything after this stage is worth iterating on
+    only if it does not have to be re-run.
+    """
+    def person(row) -> PersonPose | None:
+        if row["present"] != "1":
+            return None
+        return PersonPose(
+            box=tuple(float(row[k]) for k in ("x1", "y1", "x2", "y2")),
+            joints=np.array([[float(row[f"{n}_x"]), float(row[f"{n}_y"])]
+                             for n in JOINT_NAMES]),
+            joint_scores=np.array([float(row[f"{n}_score"]) for n in JOINT_NAMES]),
+        )
+
+    by_frame: dict[int, dict] = {}
+    with open(path) as f:
+        for row in csv.DictReader(f):
+            frame = int(row["frame"])
+            entry = by_frame.setdefault(frame, {"n_on_court": int(row["n_on_court"])})
+            entry[row["role"]] = person(row)
+            entry[f"{row['role']}_carried"] = row["carried"] == "1"
+
+    return [
+        PlayerPoses(frame=frame, near=entry["near"], far=entry["far"],
+                    near_carried=entry["near_carried"],
+                    far_carried=entry["far_carried"],
+                    n_on_court=entry["n_on_court"])
+        for frame, entry in sorted(by_frame.items())
+    ]

@@ -10,8 +10,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from .boundary import Court
-from .court_model import court_model_lines, net_foot_line
+from .find_court import Court
+from .court_dimensions import court_model_lines, net_foot_line
 
 # Enough points to follow the curve a perspective transform puts on a straight
 # line. A straight line in metres is still straight in pixels under a homography,

@@ -1,0 +1,166 @@
+"""Find people in each frame and place their seventeen body joints.
+
+Two models, run in that order, because that is what a top-down pose estimator is:
+a detector says where the people are, and a second network looks at each person's
+crop on its own and finds the joints in it. The crop is resized up to 384x288
+before the joint network sees it, which is the whole reason to do it this way - the
+far player is perhaps sixty pixels tall in the frame, and a model that reads the
+whole frame at once has only those sixty pixels to work with, while this one gets a
+384-pixel-tall picture of them.
+
+The two are kept as separate functions rather than one call because something has
+to happen in between: nineteen people are visible in a broadcast frame of the
+reference clip and only two of them are playing. Dropping the boxes that are not on
+the court first means the joint network runs a few times per frame instead of
+nineteen, and that filter needs the court, which is not this module's business (see
+near_and_far).
+
+Both models are ONNX and run under onnxruntime, so nothing here depends on torch.
+That is deliberate: the shuttle network owns the torch dependency and this stage
+having its own runtime keeps the two from constraining each other's versions.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import NamedTuple
+
+import numpy as np
+
+# Both models are downloaded on first use, and this is what decides where to. Without
+# it they land in ~/.cache/rtmlib, which is invisible from the project - the shuttle
+# network's weights are in weights/, and a second set of weights living somewhere
+# else entirely is a thing nobody finds when they need to. rtmlib reads TORCH_HOME
+# when it picks a download directory, so setting it here puts everything in one
+# place: weights/hub/checkpoints/.
+#
+# Set before importing rtmlib is not required - it reads the variable at download
+# time, not import time - but it is set here anyway so the two lines stay together.
+WEIGHTS_DIR = Path(__file__).resolve().parent.parent / "weights"
+os.environ.setdefault("TORCH_HOME", str(WEIGHTS_DIR))
+
+from rtmlib import RTMPose, YOLOX  # noqa: E402  (must follow TORCH_HOME)
+
+# COCO's seventeen joints, in the order every model here reports them.
+JOINT_NAMES = (
+    "nose", "left_eye", "right_eye", "left_ear", "right_ear",
+    "left_shoulder", "right_shoulder", "left_elbow", "right_elbow",
+    "left_wrist", "right_wrist", "left_hip", "right_hip",
+    "left_knee", "right_knee", "left_ankle", "right_ankle",
+)
+N_JOINTS = len(JOINT_NAMES)
+LEFT_ANKLE, RIGHT_ANKLE = 15, 16
+
+# Which person detector and which joint model. The detector reads the whole frame
+# every frame, so its cost is fixed and a middling one is the right trade; the joint
+# model only ever sees the handful of boxes left after the court filter, so the
+# largest one is close to free and is worth it for the far player.
+#
+# 384x288 is also the input size the model this feeds - kwyoke's hit detector - was
+# trained against, via HRNet-w48 at the same resolution. Different joint models place
+# a wrist a pixel or two differently and those offsets are part of what a downstream
+# model learns, so matching the resolution costs nothing and removes one way for this
+# to be subtly wrong.
+DETECTOR_URL = (
+    "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
+    "yolox_m_8xb8-300e_humanart-c2c7a14a.zip"
+)
+DETECTOR_INPUT_SIZE = (640, 640)
+POSE_URL = (
+    "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
+    "rtmpose-x_simcc-body7_pt-body7_700e-384x288-71d7b7e9_20230629.zip"
+)
+POSE_INPUT_SIZE = (288, 384)
+
+# A detection below this is not passed on. Deliberately low: the court filter in
+# assignment is what actually removes the crowd, and it can only remove people it was
+# given. A missed player cannot be recovered later, a spectator can.
+MIN_BOX_SCORE = 0.3
+
+# Below this a joint is reported but should not be trusted as a measurement. Taken
+# from kwyoke, who used the same figure when building the data their model learned
+# from, so what goes downstream is filtered the way that model expects.
+MIN_JOINT_SCORE = 0.3
+
+
+class PersonPose(NamedTuple):
+    """One person in one frame.
+
+    Everything is in the original video's pixels, like ShuttlePeak, so it lines up
+    with the court homography without conversion. The one model downstream that
+    wants fractions of the frame instead does that conversion itself, at the point
+    where it is needed and documented.
+
+    The detector reports no confidence of its own - it returns boxes and nothing
+    else - so mean_joint_score is the only measure of how sure anything is that this
+    is a person, and it is what assignment ranks people by.
+    """
+
+    box: tuple[float, float, float, float]   # x1, y1, x2, y2
+    joints: np.ndarray                        # (17, 2)
+    joint_scores: np.ndarray                  # (17,)
+
+    @property
+    def height_px(self) -> float:
+        """How tall this person is in the picture. A stand-in for how far away they
+        are, and the only scale this module has: a pixel means something different in
+        the near court and the far court, so anything measured in pixels has to be
+        divided by this before the two halves can be compared."""
+        return self.box[3] - self.box[1]
+
+    @property
+    def mean_joint_score(self) -> float:
+        return float(np.mean(self.joint_scores))
+
+
+def detect_person_boxes_yolox(frames: list[np.ndarray]) -> list[np.ndarray]:
+    """Every person the detector can find in each frame, as (n, 4) boxes.
+
+    x1, y1, x2, y2 in pixels, empty when nothing was found. Everyone is returned,
+    players and crowd alike; sorting out which two are playing needs the court and
+    happens in assignment.
+    """
+    detector = YOLOX(
+        onnx_model=DETECTOR_URL,
+        model_input_size=DETECTOR_INPUT_SIZE,
+        score_thr=MIN_BOX_SCORE,
+        backend="onnxruntime",
+        device="cpu",
+    )
+    return [
+        np.asarray(detector(frame), dtype=np.float64).reshape(-1, 4)
+        for frame in frames
+    ]
+
+
+def estimate_joints_rtmpose(
+    frames: list[np.ndarray], boxes_per_frame: list[np.ndarray]
+) -> list[list[PersonPose]]:
+    """Seventeen joints for each box handed in.
+
+    Takes the boxes rather than finding them, so the caller can cut the list down to
+    the people who might be playing first. One PersonPose per box, in the order the
+    boxes were given.
+    """
+    pose_model = RTMPose(
+        onnx_model=POSE_URL,
+        model_input_size=POSE_INPUT_SIZE,
+        backend="onnxruntime",
+        device="cpu",
+    )
+    people_per_frame = []
+    for frame, boxes in zip(frames, boxes_per_frame):
+        if len(boxes) == 0:
+            people_per_frame.append([])
+            continue
+        joints, scores = pose_model(frame, bboxes=boxes[:, :4].tolist())
+        people_per_frame.append([
+            PersonPose(
+                box=(float(b[0]), float(b[1]), float(b[2]), float(b[3])),
+                joints=np.asarray(person_joints, dtype=np.float64),
+                joint_scores=np.asarray(person_scores, dtype=np.float64),
+            )
+            for b, person_joints, person_scores in zip(boxes, joints, scores)
+        ])
+    return people_per_frame
