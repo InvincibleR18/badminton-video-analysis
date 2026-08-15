@@ -12,10 +12,27 @@ in exactly the units and order theirs was in, and hit_classifier exists to run t
 graph with their weights. Everything in both files that looks arbitrary is copied
 from their code on purpose.
 
-Before any of this is trusted on our own clips, it has to reproduce their published
-score on their own published test data - see the plan. A wrong column order or a
-wrong window alignment loads cleanly and returns confident nonsense, so agreement
-with a number they published is the only thing that shows the wiring is right.
+VERIFIED. Fed their published features for their amateur singles test set, this code
+reproduces their probabilities to within 1e-5 and 100% of argmax decisions, and
+scores mAP 0.689 at IoU 0.05 and 0.647 at IoU 0.20 against their published 0.670.
+Swapping near and far collapses that to 0.176, so the two are not interchangeable
+and the convention here is the one the model was trained on.
+
+WHAT THAT NUMBER IS MEASURED ON MATTERS, and it sets the bar for us. Their Drive
+holds two versions of the same clips:
+
+    domain.zip    poses annotated by hand   -> mAP 0.689
+    filtered2/    poses from their detector -> mAP 0.460
+
+Same model, same metric, same 35 clips; the only difference is where the joints came
+from. The published 0.670 is the hand-annotated one. We will be feeding automatically
+detected joints, so 0.46 is the honest thing to expect on amateur footage, not 0.67.
+Their professional figure of 0.931 carries the same caveat.
+
+The gap is not explained by missing detections - the hand-annotated set actually has
+more gaps (6.8% of frames lack the far player, against 0% for the detector, which
+always fills something in). It is the precision of the joints that the model is
+sensitive to.
 """
 
 from .features import (
