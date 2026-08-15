@@ -12,8 +12,8 @@ still gets its shuttle and hit results, which is exactly the clip where seeing t
 matters. The court reaches the hit stage only to be drawn on its review video, and
 that video is still written without one.
 
-Read multiple_outs/summary.csv first. Ten folders of pictures are not scannable; one
-table is.
+Read out/multiple_outs/summary.csv first. Ten folders of pictures are not
+scannable; one table is.
 """
 
 from __future__ import annotations
@@ -51,8 +51,8 @@ from utils import (
     write_shuttle_track,
 )
 
-DATASET = "TrackNetV2_dataset"
-OUT_ROOT = "multiple_outs"
+DATASET = "dataset/TrackNetV2_dataset"
+OUT_ROOT = "out/multiple_outs"
 WEIGHTS_PATH = "weights/ckpts/TrackNet_best.pt"
 WINDOW_STEP = 1
 

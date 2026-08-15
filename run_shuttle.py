@@ -12,7 +12,7 @@ from shuttle_detection import (
     detect_shuttle_heatmaps_tracknet,
 )
 
-VIDEO_PATH = "TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
+VIDEO_PATH = "dataset/TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
 WEIGHTS_PATH = "weights/ckpts/TrackNet_best.pt"
 OUT_DIR = "out/shuttle_detection"
 

@@ -17,7 +17,7 @@ from court_detection import (
     CourtCalibrationError,
 )
 
-VIDEO_PATH = "TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
+VIDEO_PATH = "dataset/TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
 OUT_DIR = "out/court_detection"
 
 

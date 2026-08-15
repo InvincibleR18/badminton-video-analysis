@@ -20,7 +20,7 @@ from hit_detection import find_events
 from shuttle_detection import ShuttlePeak
 from utils import read_all_frames, read_shuttle_track, sample_frames
 
-VIDEO_PATH = "TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
+VIDEO_PATH = "dataset/TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
 # Written by run_shuttle.py. Reused rather than re-running the network, which takes
 # minutes; this stage needs seconds, so re-detecting each time would make it painful
 # to look at the output and change one number.
