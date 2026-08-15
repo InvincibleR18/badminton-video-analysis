@@ -1,0 +1,97 @@
+"""Draw what court detection decided, so it can be checked by eye.
+
+Both functions take an image and return an image. Writing them to disk is the
+runner's job (GUIDELINES 1), which is what lets the single-clip runner and the
+batch runner produce the same picture without either owning it.
+"""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from .boundary import Court
+from .court_model import court_model_lines, net_foot_line
+
+# Enough points to follow the curve a perspective transform puts on a straight
+# line. A straight line in metres is still straight in pixels under a homography,
+# but sampling along it keeps the drawing correct if that ever stops being true.
+_POINTS_PER_LINE = 60
+
+YELLOW = (0, 255, 255)
+MAGENTA = (255, 0, 255)
+RED = (0, 0, 255)
+
+
+def _project(homography: np.ndarray, axis: str, value: float,
+             start: float, end: float) -> np.ndarray:
+    """One court line, in metres, mapped to image pixels."""
+    steps = np.linspace(start, end, _POINTS_PER_LINE)
+    points = (
+        np.column_stack([np.full(_POINTS_PER_LINE, value), steps])
+        if axis == "x"
+        else np.column_stack([steps, np.full(_POINTS_PER_LINE, value)])
+    )
+    return cv2.perspectiveTransform(
+        points.reshape(-1, 1, 2).astype(np.float64), homography
+    ).reshape(-1, 2)
+
+
+def draw_court_model_overlay(background: np.ndarray, court: Court) -> np.ndarray:
+    """The court model drawn over the empty court, for comparison with the paint.
+
+    The check this supports is whether the yellow lines sit on the white ones. They
+    are drawn from the court's real dimensions through the homography, so anywhere
+    they drift off the paint is where the homography is wrong.
+    """
+    overlay = background.copy()
+    for axis, value, start, end in court_model_lines():
+        projected = _project(court.homography, axis, value, start, end)
+        cv2.polylines(overlay, [projected.round().astype(np.int32)], False, YELLOW, 1)
+
+    # The net's foot, in magenta: on the court plane, so the homography reaches it.
+    # It marks the halfway line dividing the near half from the far half.
+    axis, value, start, end = net_foot_line()
+    projected = _project(court.homography, axis, value, start, end)
+    cv2.polylines(overlay, [projected.round().astype(np.int32)], False, MAGENTA, 2)
+
+    for i, (x, y) in enumerate(court.corners):
+        cv2.circle(overlay, (int(round(x)), int(round(y))), 6, RED, -1)
+        cv2.putText(overlay, str(i), (int(x) + 10, int(y)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, RED, 2)
+    cv2.putText(overlay, "yellow = predicted court lines, white = real paint",
+                (18, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.6, YELLOW, 2)
+    cv2.putText(overlay, "magenta = net FOOT (on the floor). net TOP is 1.55m up,",
+                (18, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.6, MAGENTA, 2)
+    cv2.putText(overlay, "off the court plane, so this homography cannot place it.",
+                (18, 74), cv2.FONT_HERSHEY_SIMPLEX, 0.6, MAGENTA, 2)
+    return overlay
+
+
+def zoom_court_corners(image: np.ndarray, points, half: int = 55, scale: int = 4):
+    """Crops around each point, magnified and laid out side by side.
+
+    At full frame scale a court line is one pixel wide and a gap between the
+    prediction and the paint is invisible. Magnified, it is obvious.
+    """
+    height, width = image.shape[:2]
+    panels = []
+    for i, (x, y) in enumerate(points):
+        cx, cy = int(round(x)), int(round(y))
+        x0, y0 = max(0, cx - half), max(0, cy - half)
+        crop = image[y0 : min(height, cy + half), x0 : min(width, cx + half)]
+        if crop.size == 0:
+            continue
+        panel = cv2.resize(crop, None, fx=scale, fy=scale,
+                           interpolation=cv2.INTER_NEAREST)
+        cv2.putText(panel, f"corner {i}", (8, 22), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6, (255, 255, 255), 2)
+        panels.append(cv2.copyMakeBorder(panel, 2, 2, 2, 2,
+                                         cv2.BORDER_CONSTANT, value=(60, 60, 60)))
+    tallest = max(p.shape[0] for p in panels)
+    padded = [
+        cv2.copyMakeBorder(p, 0, tallest - p.shape[0], 0, 0,
+                           cv2.BORDER_CONSTANT, value=(20, 20, 20))
+        for p in panels
+    ]
+    return np.hstack(padded)

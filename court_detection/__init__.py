@@ -33,6 +33,7 @@ from .boundary import (
     intersect_lines,
     select_court_boundary,
 )
+from .overlay import draw_court_model_overlay, zoom_court_corners
 
 __all__ = [
     "BACKGROUND_SAMPLING",
@@ -54,4 +55,6 @@ __all__ = [
     "CourtCalibrationError",
     "intersect_lines",
     "select_court_boundary",
+    "draw_court_model_overlay",
+    "zoom_court_corners",
 ]
