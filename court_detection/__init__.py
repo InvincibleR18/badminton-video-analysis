@@ -9,7 +9,8 @@ The stages run in order:
     merge_collinear_segments            line_merging - segments to lines
     select_court_boundary               boundary     - lines to a homography
 
-Court geometry shared by the last two stages lives in court_model.
+Court geometry shared by the last two stages lives in court_model, and drawing
+what was found - over the empty court, or over a frame of play - in drawing.
 """
 
 from .background import BACKGROUND_SAMPLING, isolate_static_background_median
@@ -33,7 +34,7 @@ from .boundary import (
     intersect_lines,
     select_court_boundary,
 )
-from .overlay import draw_court_lines, draw_court_model_overlay, zoom_court_corners
+from .drawing import draw_court_lines, draw_court_model_overlay, zoom_court_corners
 
 __all__ = [
     "BACKGROUND_SAMPLING",

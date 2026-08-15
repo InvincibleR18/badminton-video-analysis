@@ -1,0 +1,412 @@
+"""Run the whole pipeline and write everything worth looking at.
+
+This is the only runner. It takes a clip or a list of them, runs court detection,
+shuttle detection and hit detection over each, and leaves behind both the answers
+and the intermediate pictures that explain how each stage reached them. Nothing is
+behind a switch: while the pipeline is still being built, the intermediate output
+is the point, and a diagnostic you have to remember to turn on is one you look at
+after the run that needed it.
+
+WHAT IT WRITES, per clip, under out/<clip>/:
+
+    review.mp4                the one video: court, shuttle, confidence, hits.
+                              Sits at the top rather than inside hit_detection
+                              because it is the answer, not a stage's working
+    background/               the empty court, and the 40 frames it is a median of
+    court_detection/          line mask, raw segments, merged lines, and the model
+                              drawn over the paint
+    shuttle_detection/        the track, and the network's heatmaps beside the
+                              frames they came from
+    hit_detection/            every candidate frame with the numbers behind it,
+                              and which ones became events
+
+and out/summary.csv across all clips. Read that first: ten folders of pictures are
+not scannable, one table is.
+
+TWO THINGS ARE CACHED, because the shuttle network takes minutes per clip and
+everything after it takes seconds. If out/<clip>/shuttle_detection/track.csv
+exists it is reused and the network is skipped, which also means heatmaps.mp4 is
+left as the first run wrote it - the heatmaps are far too large to keep on disk and
+are gone once the run that made them ends. Delete the clip's folder to force a
+fresh run of everything.
+"""
+
+from __future__ import annotations
+
+import csv
+import os
+import random
+import traceback
+from glob import glob
+
+import cv2
+import numpy as np
+
+from court_detection import (
+    BACKGROUND_SAMPLING,
+    Court,
+    CourtCalibrationError,
+    create_line_mask_by_local_contrast,
+    detect_line_segments_hough,
+    draw_court_model_overlay,
+    isolate_static_background_median,
+    merge_collinear_segments,
+    select_court_boundary,
+    zoom_court_corners,
+)
+from hit_detection import find_events, hit_labels, review_frame
+from shuttle_detection import (
+    MODEL_HEIGHT,
+    MODEL_WIDTH,
+    detect_shuttle_heatmaps_tracknet,
+    frame_beside_heatmap,
+)
+from utils import (
+    read_all_frames,
+    read_shuttle_track,
+    sample_frames,
+    write_shuttle_track,
+)
+
+DATASET = "dataset/TrackNetV2_dataset"
+OUT_ROOT = "out"
+WEIGHTS_PATH = "weights/ckpts/TrackNet_best.pt"
+
+# The one rally every threshold in this project was measured against. Written down
+# once, because four scripts each holding their own copy of it is four things to
+# remember when the dataset moves - which has already happened once.
+REFERENCE_CLIP = f"{DATASET}/Professional/match1/video/1_01_00.mp4"
+
+# Which clips to run.
+#
+# A list runs exactly those clips. None instead samples a spread across the
+# dataset, described under MATCHES_PER_CATEGORY below. Use [REFERENCE_CLIP] while
+# changing a threshold, since that is the rally the thresholds came from and it
+# runs in seconds off the cache; then set it back to None to find out whether the
+# change survives contact with other footage.
+CLIPS: list[str] | None = None
+
+# One window predicted per this many frames. 1 slides one frame at a time, so every
+# frame is predicted 8 times and averaged; 8 predicts each frame once and is 8x
+# faster.
+WINDOW_STEP = 1
+
+# How many match folders to take from each category when CLIPS is None, and one
+# clip from each folder. Clips inside a match share a venue, a court and a camera,
+# so ten clips from one match would test almost nothing.
+#
+# Not uniformly at random across all 29 folders: Professional holds 23 of them, so
+# uniform sampling would give about eight Professional clips and quite possibly no
+# Amateur at all. The amateur and test footage is the part most likely to defeat
+# court detection, which is the thing worth finding out. Amateur and Test have
+# exactly three folders each, so all of them are taken.
+MATCHES_PER_CATEGORY = {"Amateur": 3, "Test": 3, "Professional": 4}
+
+# Fixed so the same clips come back on a re-run and results are comparable.
+SEED = 0
+
+
+def choose_clips(dataset: str, wanted: dict[str, int], seed: int) -> list[str]:
+    """One clip from each of several match folders, spread across the categories."""
+    rng = random.Random(seed)
+    chosen = []
+    for category, how_many in wanted.items():
+        folders = sorted(glob(f"{dataset}/{category}/*/"))
+        if not folders:
+            raise FileNotFoundError(f"no match folders under {dataset}/{category}")
+        picked = folders if len(folders) <= how_many else rng.sample(folders, how_many)
+        for folder in sorted(picked):
+            clips = sorted(glob(f"{folder}video/*.mp4"))
+            if not clips:
+                raise FileNotFoundError(f"no clips under {folder}video/")
+            chosen.append(rng.choice(clips))
+    return chosen
+
+
+def clip_label(video_path: str) -> str:
+    """A folder name that says where the clip came from without needing a lookup."""
+    parts = video_path.split(os.sep)
+    category, match, clip = parts[-4], parts[-3], os.path.splitext(parts[-1])[0]
+    return f"{category.lower()}_{match}_{clip}"
+
+
+def run_background(video_path: str, out_dir: str):
+    """The empty court, and the frames it was built from.
+
+    Its own folder because both of the stages after it need this image: court
+    detection looks for lines in it, and the shuttle network takes it as an input.
+
+    The input frames are kept because the median is only as good as they are. When
+    a player stands still through the whole clip they survive into the background,
+    and the only way to see that is to look at what went in.
+    """
+    inputs_dir = f"{out_dir}/inputs"
+    os.makedirs(inputs_dir, exist_ok=True)
+
+    frames = sample_frames(video_path, **BACKGROUND_SAMPLING)
+    for i, frame in enumerate(frames):
+        cv2.imwrite(f"{inputs_dir}/input_frame_{i:02d}.png", frame)
+
+    background = isolate_static_background_median(frames)
+    cv2.imwrite(f"{out_dir}/background.png", background)
+    return background
+
+
+def run_court(background, out_dir: str, row: dict) -> Court | None:
+    """Find the court, writing the output of each step along the way.
+
+    Court detection is four steps and its answer is a single picture, so when that
+    picture is wrong there is no way to tell which step went wrong. Each one leaves
+    its output here: the mask says whether the paint was found at all, the raw
+    segments whether Hough split one line into forty, and the merged lines what the
+    boundary search actually had to choose between.
+
+    Returns the court, or None when no set of four lines explained the others well
+    enough to trust. That is a legitimate outcome rather than a crash, and it is
+    recorded in the table.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+
+    mask = create_line_mask_by_local_contrast(background)
+    cv2.imwrite(f"{out_dir}/mask.png", mask)
+
+    segments = detect_line_segments_hough(mask)
+    picture = background.copy()
+    for x1, y1, x2, y2 in segments:
+        cv2.line(picture, (x1, y1), (x2, y2), (0, 0, 255), 2)
+    cv2.imwrite(f"{out_dir}/segments.png", picture)
+
+    merged = merge_collinear_segments(segments, mask)
+    picture = background.copy()
+    for line in merged:
+        (x1, y1), (x2, y2) = line.extent
+        cv2.line(picture, (int(round(x1)), int(round(y1))),
+                 (int(round(x2)), int(round(y2))), (0, 255, 255), 2)
+    cv2.imwrite(f"{out_dir}/merged_lines.png", picture)
+    write_merged_lines_csv(f"{out_dir}/merged_lines.csv", merged)
+
+    row["segments"] = len(segments)
+    row["lines_found"] = len(merged)
+
+    try:
+        court = select_court_boundary(merged, mask)
+    except CourtCalibrationError as error:
+        row["court_ok"] = 0
+        row["error"] = f"court: {error}"
+        return None
+
+    overlay = draw_court_model_overlay(background, court)
+    cv2.imwrite(f"{out_dir}/court.png", overlay)
+    # Magnified corners, so any gap between prediction and paint is visible rather
+    # than lost in a 1px line at full frame scale.
+    cv2.imwrite(f"{out_dir}/court_corners_zoom.png",
+                zoom_court_corners(overlay, court.corners))
+    row["court_ok"] = 1
+    row["court_score"] = round(court.score, 3)
+    row["court_runner_up"] = round(court.runner_up_score, 3)
+    return court
+
+
+def run_shuttle(frames, background, fps: float, out_dir: str, row: dict):
+    """Find the shuttle in every frame, reusing the track if it is already there.
+
+    The heatmap video is only written when the network actually runs. Heatmaps are
+    a 288x512 picture per frame and are not kept, so once a track is cached the
+    only way back to them is to delete it - and the video from that first run is
+    still sitting here.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    track_path = f"{out_dir}/track.csv"
+
+    if os.path.exists(track_path):
+        track = read_shuttle_track(track_path)
+        print("    shuttle: reusing cached track")
+    else:
+        heatmaps, track = detect_shuttle_heatmaps_tracknet(
+            frames, background, WEIGHTS_PATH, window_step=WINDOW_STEP
+        )
+        write_shuttle_track(track_path, track)
+        writer = cv2.VideoWriter(
+            f"{out_dir}/heatmaps.mp4", cv2.VideoWriter_fourcc(*"mp4v"), fps,
+            (MODEL_WIDTH * 2, MODEL_HEIGHT),
+        )
+        for i, (frame, heatmap, peak) in enumerate(zip(frames, heatmaps, track)):
+            writer.write(frame_beside_heatmap(frame, heatmap, i, peak))
+        writer.release()
+
+    confidence = np.array([p.confidence for p in track])
+    row["shuttle_median_conf"] = round(float(np.median(confidence)), 3)
+    row["shuttle_tracked_frac"] = round(float((confidence >= 0.5).mean()), 3)
+    return track
+
+
+def run_hits(track, fps: float, width: int, height: int, out_dir: str, row: dict):
+    """Find the hits and record why each candidate frame passed or failed."""
+    os.makedirs(out_dir, exist_ok=True)
+
+    events, candidates = find_events(track, fps, width, height)
+    write_hits_csv(f"{out_dir}/hits.csv", events, candidates, track)
+
+    at = [e.frame for e in events]
+    gaps = [b - a for a, b in zip(at, at[1:])]
+    serve = next((e.frame for e in events if e.found_by != "velocity_change"), None)
+    with open(f"{out_dir}/summary.txt", "w") as f:
+        f.write(f"serve: {serve if serve is not None else 'not found'}\n")
+        f.write(f"{len(events)} events at frames: {at}\n")
+        # Players take turns, so a gap far shorter than the rest is a sign of an
+        # invented event, and one far longer is a sign of a missed one.
+        f.write(f"gaps between events: {gaps}\n")
+        f.write(f"{sum(1 for c in candidates if not c.selected)} candidates "
+                f"suppressed as neighbours of a stronger frame\n")
+
+    row["serve_frame"] = serve if serve is not None else ""
+    row["n_events"] = len(events)
+    row["event_frames"] = " ".join(str(f) for f in at)
+    row["smallest_gap"] = min(gaps) if gaps else ""
+    return events
+
+
+def write_review_video(frames, track, events, court, fps: float, path: str) -> None:
+    """The one video that shows everything the pipeline currently knows."""
+    height, width = frames[0].shape[:2]
+    labels = hit_labels(events)
+    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps,
+                             (width, height))
+    for frame, peak in zip(frames, track):
+        writer.write(review_frame(frame, peak, labels.get(peak.frame), court))
+    writer.release()
+
+
+def write_merged_lines_csv(path: str, merged) -> None:
+    """The lines the boundary search chose between, with the evidence for each."""
+    with open(path, "w", newline="") as f:
+        out = csv.writer(f)
+        out.writerow(["index", "angle_deg", "x1", "y1", "x2", "y2", "length_px",
+                      "n_segments", "support_px", "coverage", "a", "b", "c"])
+        for i, line in enumerate(merged):
+            (x1, y1), (x2, y2) = line.extent
+            out.writerow([
+                i,
+                round(float(np.degrees(np.arctan2(-line.a, line.b)) % 180), 2),
+                round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1),
+                round(float(np.hypot(x2 - x1, y2 - y1)), 1),
+                line.n_segments, round(line.support_px, 1), round(line.coverage, 3),
+                round(line.a, 6), round(line.b, 6), round(line.c, 3),
+            ])
+
+
+def write_hits_csv(path: str, events, candidates, track) -> None:
+    """Every frame that got past the gates, and what became of it.
+
+    The events are listed too, including a serve the velocity rule never saw, so
+    the file explains the video on its own. A missed hit is diagnosed from the rows
+    that did not make it, which is why the rejected candidates are here.
+    """
+    found_by = {e.frame: e.found_by for e in events}
+    with open(path, "w", newline="") as f:
+        out = csv.writer(f)
+        out.writerow(["frame", "found_by", "caught_by", "turn_deg", "speed_change",
+                      "change_px", "speed_before", "speed_after", "confidence",
+                      "selected"])
+        for event in (e for e in events if e.found_by == "first_flight"):
+            out.writerow([event.frame, event.found_by, event.caught_by, "", "", "",
+                          "", "", round(track[event.frame].confidence, 4), 1])
+        for c in sorted(candidates, key=lambda c: c.frame):
+            out.writerow([c.frame, found_by.get(c.frame, "") if c.selected else "",
+                          c.caught_by, round(c.turn_degrees, 1),
+                          round(c.speed_change, 3), round(c.change_px, 1),
+                          round(c.speed_before, 1), round(c.speed_after, 1),
+                          round(c.confidence, 4), int(c.selected)])
+
+
+def process_clip(video_path: str) -> dict:
+    """Every stage for one clip. Never raises: a failure becomes a row.
+
+    The stages are guarded separately because they are independent. Hit detection
+    needs only the track, the frame rate and the frame size; the shuttle network
+    needs the empty court but not the homography. So a clip whose court cannot be
+    found still gets its shuttle and its hits, and its review video without the
+    court lines - which is exactly the clip where seeing them matters.
+    """
+    parts = video_path.split(os.sep)
+    row = {
+        "clip": clip_label(video_path), "category": parts[-4], "match": parts[-3],
+        "frames": "", "fps": "", "segments": "", "lines_found": "", "court_ok": "",
+        "court_score": "", "court_runner_up": "", "shuttle_median_conf": "",
+        "shuttle_tracked_frac": "", "serve_frame": "", "n_events": "",
+        "event_frames": "", "smallest_gap": "", "error": "",
+    }
+    out_dir = f"{OUT_ROOT}/{row['clip']}"
+
+    try:
+        frames = read_all_frames(video_path)
+        fps = cv2.VideoCapture(video_path).get(cv2.CAP_PROP_FPS)
+        height, width = frames[0].shape[:2]
+        row["frames"], row["fps"] = len(frames), round(fps, 2)
+        # Re-read from the video rather than reusing the frames already in memory.
+        # That shortcut is what once put a player in this picture: the median is
+        # only as good as the frames chosen for it, and BACKGROUND_SAMPLING chooses
+        # them deliberately.
+        background = run_background(video_path, f"{out_dir}/background")
+    except Exception as error:  # nothing downstream can run without these
+        row["error"] = f"load: {error}"
+        return row
+
+    try:
+        court = run_court(background, f"{out_dir}/court_detection", row)
+    except Exception:
+        court = None
+        row["error"] = f"court: {traceback.format_exc(limit=1).strip()}"
+
+    try:
+        track = run_shuttle(frames, background, fps,
+                            f"{out_dir}/shuttle_detection", row)
+    except Exception:
+        row["error"] = (row["error"] + " | " if row["error"] else "") + \
+            f"shuttle: {traceback.format_exc(limit=1).strip()}"
+        return row
+
+    try:
+        events = run_hits(track, fps, width, height,
+                          f"{out_dir}/hit_detection", row)
+        write_review_video(frames, track, events, court, fps,
+                           f"{out_dir}/review.mp4")
+    except Exception:
+        row["error"] = (row["error"] + " | " if row["error"] else "") + \
+            f"hits: {traceback.format_exc(limit=1).strip()}"
+    return row
+
+
+def main():
+    os.makedirs(OUT_ROOT, exist_ok=True)
+    clips = CLIPS if CLIPS is not None else choose_clips(
+        DATASET, MATCHES_PER_CATEGORY, SEED
+    )
+    print(f"{len(clips)} clip(s):")
+    for path in clips:
+        print(f"  {path}")
+
+    rows = []
+    for i, path in enumerate(clips, 1):
+        print(f"\n[{i}/{len(clips)}] {clip_label(path)}")
+        row = process_clip(path)
+        rows.append(row)
+        print(f"    court {row['court_ok'] or 'FAILED'} score={row['court_score']}  "
+              f"shuttle conf={row['shuttle_median_conf']}  "
+              f"serve={row['serve_frame']}  events={row['n_events']}  "
+              f"{row['error']}")
+
+    summary = f"{OUT_ROOT}/summary.csv"
+    with open(summary, "w", newline="") as f:
+        out = csv.DictWriter(f, fieldnames=list(rows[0]))
+        out.writeheader()
+        out.writerows(rows)
+    print(f"\nsaved {summary}")
+
+    failed = [r["clip"] for r in rows if r["court_ok"] != 1]
+    print(f"court found on {len(rows) - len(failed)}/{len(rows)} clips"
+          + (f"; failed: {', '.join(failed)}" if failed else ""))
+
+
+if __name__ == "__main__":
+    main()

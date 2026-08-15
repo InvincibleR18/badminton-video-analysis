@@ -10,6 +10,8 @@ The stages run in order:
 The network needs an image of the empty court as one of its inputs, which is the
 same thing court detection already builds, so that stage is reused rather than
 repeated.
+
+drawing puts a frame beside its heatmap, which is how a detection is checked.
 """
 
 from .heatmaps import (
@@ -19,6 +21,7 @@ from .heatmaps import (
     detect_shuttle_heatmaps_tracknet,
     to_model_size,
 )
+from .drawing import frame_beside_heatmap
 
 __all__ = [
     "MODEL_HEIGHT",
@@ -26,4 +29,5 @@ __all__ = [
     "ShuttlePeak",
     "detect_shuttle_heatmaps_tracknet",
     "to_model_size",
+    "frame_beside_heatmap",
 ]
