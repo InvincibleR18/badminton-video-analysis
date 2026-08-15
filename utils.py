@@ -1,5 +1,9 @@
+import csv
+
 import cv2
 import numpy as np
+
+from shuttle_detection import ShuttlePeak
 
 
 def sample_frames(
@@ -45,3 +49,31 @@ def read_all_frames(video_path: str) -> list[np.ndarray]:
         frames.append(frame)
     cap.release()
     return frames
+
+
+def write_shuttle_track(path: str, track: list[ShuttlePeak]) -> None:
+    """One row per frame: where the shuttle was and how sure the detector was.
+
+    Rounded, because the detector reports on a grid a couple of pixels wide and
+    printing more digits than that suggests a precision it does not have.
+    """
+    with open(path, "w", newline="") as f:
+        out = csv.writer(f)
+        out.writerow(["frame", "x", "y", "confidence"])
+        for peak in track:
+            out.writerow([peak.frame, round(peak.x, 1), round(peak.y, 1),
+                          round(peak.confidence, 4)])
+
+
+def read_shuttle_track(path: str) -> list[ShuttlePeak]:
+    """Read back what write_shuttle_track wrote.
+
+    Finding the shuttle takes minutes and the steps after it take seconds, so
+    keeping the track on disk is what makes those steps worth iterating on.
+    """
+    with open(path) as f:
+        return [
+            ShuttlePeak(int(row["frame"]), float(row["x"]), float(row["y"]),
+                        float(row["confidence"]))
+            for row in csv.DictReader(f)
+        ]
