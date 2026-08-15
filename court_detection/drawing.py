@@ -10,7 +10,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from .find_court import Court
+from .find_court_boundary_lines import Court
 from .court_dimensions import court_model_lines, net_foot_line
 
 # Enough points to follow the curve a perspective transform puts on a straight

@@ -7,13 +7,15 @@ The stages run in order:
     create_line_mask_by_local_contrast  line_mask      - find line pixels
     detect_line_segments_hough          line_segments  - pixels to segments
     merge_collinear_segments            line_merging   - segments to lines
-    select_court_boundary               find_court     - lines to a homography
+    select_court_boundary               find_court_boundary_lines
+                                                       - lines to a homography
 
 Two modules are easy to confuse, so: court_dimensions is what a badminton court
 *is* - its measurements in metres, the same for every court in the world, no
-picture involved. find_court is how we find *this* court in *this* video,
-choosing which four detected lines are its boundary and fitting the homography
-that maps the one onto the other. The first is a fact, the second is a search.
+picture involved. find_court_boundary_lines is how we find *this* court in *this*
+video: of all the lines detected on the floor, which four are the outer boundary,
+and what homography maps the real court onto them. The first is a fact, the
+second is a search.
 
 drawing puts what was found over the empty court, or over a frame of play.
 """
@@ -33,7 +35,7 @@ from .court_dimensions import (
     NET_DISTANCE_M,
     NET_HEIGHT_POSTS_M,
 )
-from .find_court import (
+from .find_court_boundary_lines import (
     Court,
     CourtCalibrationError,
     intersect_lines,
