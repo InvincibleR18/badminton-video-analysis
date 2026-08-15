@@ -121,6 +121,20 @@ SERVE_FLIGHT_QUANTA = 8.0
 SERVE_FLIGHT_SECONDS = 0.1
 
 
+class Event(NamedTuple):
+    """One moment the shuttle was hit, after both rules have had their say.
+
+    found_by names the rule or rules: "velocity_change" for the motion changing,
+    "first_flight" for the motion starting, "both" when the two agree. caught_by
+    names which checks fired within the velocity rule, or "serve" when only the
+    flight rule found it.
+    """
+
+    frame: int
+    found_by: str
+    caught_by: str
+
+
 class HitCandidate(NamedTuple):
     """One frame scored for whether the shuttle was hit there.
 
@@ -245,6 +259,47 @@ def find_hit_candidates_by_velocity_change(
         ))
 
     return _keep_strongest_per_cluster(passed, refractory)
+
+
+def find_events(
+    track: list[ShuttlePeak],
+    fps: float,
+    frame_width: int,
+    frame_height: int,
+) -> tuple[list[Event], list[HitCandidate]]:
+    """Every moment the shuttle was hit, from both rules, merged.
+
+    Returns the events and the full candidate table behind them, because a missed
+    hit is diagnosed from the candidates that did not make it, not from the ones
+    that did.
+
+    The merge is the part worth stating. The two rules look at different evidence
+    and can both fire on the same moment: a serve is the motion starting, and it is
+    often also a large enough change to trip the velocity rule. Counting it twice
+    would report two hits a frame apart, which is not physically possible - the
+    smallest real gap measured is 19 frames. So a serve falling inside the
+    refractory window of a velocity-change event is the same event, and is recorded
+    once as found by both.
+    """
+    candidates = find_hit_candidates_by_velocity_change(
+        track, fps, frame_width, frame_height
+    )
+    serve = find_serve_by_first_flight(track, fps, frame_width, frame_height)
+    refractory = max(1, round(REFRACTORY_SECONDS * fps))
+
+    events = [Event(c.frame, "velocity_change", c.caught_by)
+              for c in candidates if c.selected]
+    if serve is not None:
+        near = [i for i, e in enumerate(events) if abs(e.frame - serve) < refractory]
+        if near:
+            # Same moment seen twice. Keep the velocity rule's frame, which is
+            # measured from the shuttle's motion either side rather than from where
+            # tracking happened to begin.
+            at = near[0]
+            events[at] = events[at]._replace(found_by="both")
+        else:
+            events.append(Event(serve, "first_flight", "serve"))
+    return sorted(events), candidates
 
 
 def find_serve_by_first_flight(

@@ -5,12 +5,9 @@ import os
 
 import cv2
 
-from hit_detection import (
-    find_hit_candidates_by_velocity_change,
-    find_serve_by_first_flight,
-)
+from hit_detection import find_events
 from shuttle_detection import ShuttlePeak
-from utils import read_all_frames
+from utils import read_all_frames, read_shuttle_track
 
 VIDEO_PATH = "TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4"
 # Written by run_shuttle.py. Reused rather than re-running the network, which takes
@@ -27,13 +24,30 @@ RED = (0, 0, 255)
 YELLOW = (0, 255, 255)
 
 
-def read_track(path: str) -> list[ShuttlePeak]:
-    with open(path) as f:
-        return [
-            ShuttlePeak(int(row["frame"]), float(row["x"]), float(row["y"]),
-                        float(row["confidence"]))
-            for row in csv.DictReader(f)
-        ]
+def write_hits_csv(path, events, candidates, track) -> None:
+    """Every frame that got past the gates, and what became of it.
+
+    The events are listed too, including a serve the velocity rule never saw, so
+    the file explains the video on its own. Written here rather than in
+    hit_detection so that module stays free of file handling (GUIDELINES 1), and
+    shared with the batch runner so the two cannot drift apart.
+    """
+    found_by = {e.frame: e.found_by for e in events}
+    with open(path, "w", newline="") as f:
+        out = csv.writer(f)
+        out.writerow(["frame", "found_by", "caught_by", "turn_deg", "speed_change",
+                      "change_px", "speed_before", "speed_after", "confidence",
+                      "selected"])
+        serve_only = [e for e in events if e.found_by == "first_flight"]
+        for event in serve_only:
+            out.writerow([event.frame, event.found_by, event.caught_by, "", "", "",
+                          "", "", round(track[event.frame].confidence, 4), 1])
+        for c in sorted(candidates, key=lambda c: c.frame):
+            out.writerow([c.frame, found_by.get(c.frame, "") if c.selected else "",
+                          c.caught_by, round(c.turn_degrees, 1),
+                          round(c.speed_change, 3), round(c.change_px, 1),
+                          round(c.speed_before, 1), round(c.speed_after, 1),
+                          round(c.confidence, 4), int(c.selected)])
 
 
 def review_frame(frame, peak: ShuttlePeak, label: str | None):
@@ -58,46 +72,23 @@ def review_frame(frame, peak: ShuttlePeak, label: str | None):
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
 
-    track = read_track(TRACK_PATH)
+    track = read_shuttle_track(TRACK_PATH)
     frames = read_all_frames(VIDEO_PATH)
     fps = cv2.VideoCapture(VIDEO_PATH).get(cv2.CAP_PROP_FPS)
     height, width = frames[0].shape[:2]
     print(f"read {len(frames)} frames of {width}x{height} at {fps:.2f} fps, "
           f"{len(track)} tracked positions")
 
-    candidates = find_hit_candidates_by_velocity_change(track, fps, width, height)
-    serve = find_serve_by_first_flight(track, fps, width, height)
-
-    # The two rules find hits by different evidence, so which one produced an event
-    # is recorded next to it rather than lost in the merge.
-    events = [(c.frame, "velocity_change", c.caught_by)
-              for c in candidates if c.selected]
-    if serve is not None:
-        events.append((serve, "first_flight", "serve"))
-    events.sort()
-
-    with open(f"{OUT_DIR}/hits.csv", "w", newline="") as f:
-        out = csv.writer(f)
-        out.writerow(["frame", "how", "caught_by", "turn_deg", "speed_change",
-                      "change_px", "speed_before", "speed_after", "confidence",
-                      "selected"])
-        if serve is not None:
-            out.writerow([serve, "first_flight", "serve", "", "", "", "", "",
-                          round(track[serve].confidence, 4), 1])
-        for c in sorted(candidates, key=lambda c: c.frame):
-            out.writerow([c.frame, "velocity_change", c.caught_by,
-                          round(c.turn_degrees, 1), round(c.speed_change, 3),
-                          round(c.change_px, 1), round(c.speed_before, 1),
-                          round(c.speed_after, 1), round(c.confidence, 4),
-                          int(c.selected)])
+    events, candidates = find_events(track, fps, width, height)
+    write_hits_csv(f"{OUT_DIR}/hits.csv", events, candidates, track)
     print(f"saved {OUT_DIR}/hits.csv "
           f"({len(candidates)} passed both gates, {len(events)} events kept)")
 
     # Which frames carry a label, and what it says.
     labels: dict[int, str] = {}
-    for frame_i, _, caught_by in events:
+    for event in events:
         for offset in range(HIT_LABEL_FRAMES):
-            labels.setdefault(frame_i + offset, f"HIT {caught_by}")
+            labels.setdefault(event.frame + offset, f"HIT {event.caught_by}")
 
     writer = cv2.VideoWriter(f"{OUT_DIR}/hits.mp4",
                              cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
@@ -106,8 +97,9 @@ def main():
     writer.release()
     print(f"saved {OUT_DIR}/hits.mp4")
 
-    at = [f for f, _, _ in events]
+    at = [e.frame for e in events]
     gaps = [b - a for a, b in zip(at, at[1:])]
+    serve = next((e.frame for e in events if e.found_by != "velocity_change"), None)
     lines = [
         f"serve: {serve if serve is not None else 'not found'}",
         f"{len(events)} events at frames: {at}",
