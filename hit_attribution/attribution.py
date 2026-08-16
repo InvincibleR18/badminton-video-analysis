@@ -20,23 +20,35 @@ from .hit_classifier import CLASS_NAMES, NO_HIT
 
 # Where to look, relative to the frame the shuttle was struck, and how wide.
 #
-# Measured rather than chosen. Averaging the model's hit probability around 298
-# ground-truth hits in kwyoke's amateur singles set gives a clear one-sided shape:
+# The model gives one answer per frame, and a hit produces a run of them rather than
+# one. Averaging that run around 298 ground-truth hits gives a clear one-sided shape:
 #
 #     offset   -8    -4    -2     0    +2    +4    +6    +8   +10
 #     p(hit)  0.25  0.39  0.48  0.66  0.85  0.89  0.77  0.46  0.23
 #
-# It peaks four frames *after* impact and is back to background by ten. That is not
-# a quirk to correct for, it is what the model is: a window's answer is about its own
-# last frame, and it takes a few frames of the shuttle leaving the racket before the
-# evidence of a hit is inside the window at all.
+# It peaks four frames *after* impact. That is not a quirk to correct for, it is what
+# the model is: an answer is about the last frame of the window it came from, and it
+# takes a few frames of the shuttle leaving the racket before the evidence of a hit
+# is inside that window at all.
 #
-# So the pool is centred on +4 and reaches five frames either side, covering -1 to
-# +9, which is the whole of the response and almost none of the background. A
-# symmetric window centred on zero, which is what this had first, is half filled with
-# the silence before the hit and dilutes a confident verdict into "nothing happened".
+# How wide to pool is a trade, and it was measured on 302 labelled hits against as
+# many control frames chosen far from any hit:
+#
+#     rule                right player   said nothing   invented a hit
+#     mean -1..+9             76.2%          15.9%           14.6%
+#     mean +3..+5             78.5%          11.6%           18.5%
+#     max over -1..+9         85.4%           2.0%           47.7%
+#
+# Three frames on the peak beat the wide average at the job that matters - naming the
+# player - and halve the cases where a real hit is reported as nothing. Reaching wider
+# only adds the tails of the response, which are mostly the background either side.
+#
+# Taking the single strongest frame instead is better still at finding hits, and
+# unusable: it invents a hit at nearly half of the frames where nothing happened,
+# because there is always some frame in an eleven-frame stretch that looks like
+# something. That is the frame-619 failure, and it is the reason for pooling at all.
 ATTRIBUTION_PEAK_OFFSET_FRAMES = 4
-ATTRIBUTION_RADIUS_FRAMES = 5
+ATTRIBUTION_RADIUS_FRAMES = 1
 
 
 class HitAttribution(NamedTuple):

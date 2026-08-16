@@ -13,11 +13,13 @@ from __future__ import annotations
 from .attribution import HitAttribution
 from .hit_classifier import CLASS_NAMES, NO_HIT
 
-# How long a verdict stays on screen. Longer than the hit label alone, because a
-# hit is over in a frame but reading a verdict and looking at the two players is
-# not. Still short enough that two consecutive hits never share the screen: the
-# closest events on the reference rally are 20 frames apart.
-VERDICT_FRAMES = 12
+# How long a verdict stays on screen, starting at the frame the hit was called.
+#
+# Two, matching hit_detection.HIT_LABEL_FRAMES. A hit is one frame and a caption held
+# any longer stops saying which frame that was - it smears across the follow-through
+# and reads as if the hit lasted a third of a second. Short enough to need stepping
+# through rather than watching at speed, which is what checking a call is anyway.
+VERDICT_FRAMES = 2
 
 # Bright and saturated, and always drawn on the dark chip that
 # hit_detection.drawing.draw_caption puts behind every caption. The court is green

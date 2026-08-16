@@ -38,7 +38,13 @@ def _project(homography: np.ndarray, axis: str, value: float,
 
 
 def draw_court_lines(image: np.ndarray, court: Court) -> np.ndarray:
-    """The court's painted lines in yellow, drawn onto `image` in place.
+    """The court's painted lines in magenta, drawn onto `image` in place.
+
+    Magenta because nothing else on a badminton court is: the floor is green or blue,
+    the paint is white, and the two players' skeletons are green and blue to match
+    which end they are at. Yellow, which this used to be, is also the colour of the
+    hit caption, so the one line telling you a hit was called competed with the
+    scenery it was drawn over.
 
     Only the paint. Everything draw_court_model_overlay adds on top - the corner
     markers, the caption, the net's foot - is there to check the calibration, and
@@ -48,35 +54,37 @@ def draw_court_lines(image: np.ndarray, court: Court) -> np.ndarray:
     """
     for axis, value, start, end in court_model_lines():
         projected = _project(court.homography, axis, value, start, end)
-        cv2.polylines(image, [projected.round().astype(np.int32)], False, YELLOW, 1)
+        cv2.polylines(image, [projected.round().astype(np.int32)], False, MAGENTA, 1)
     return image
 
 
 def draw_court_model_overlay(background: np.ndarray, court: Court) -> np.ndarray:
     """The court model drawn over the empty court, for comparison with the paint.
 
-    The check this supports is whether the yellow lines sit on the white ones. They
+    The check this supports is whether the magenta lines sit on the white ones. They
     are drawn from the court's real dimensions through the homography, so anywhere
     they drift off the paint is where the homography is wrong.
     """
     overlay = draw_court_lines(background.copy(), court)
 
-    # The net's foot, in magenta: on the court plane, so the homography reaches it.
-    # It marks the halfway line dividing the near half from the far half.
+    # The net's foot, in yellow and twice as thick: on the court plane, so the
+    # homography reaches it. It marks the halfway line dividing the near half from
+    # the far half, and is a different colour from the court lines because it is a
+    # different kind of thing - a line we derived, not one anybody painted.
     axis, value, start, end = net_foot_line()
     projected = _project(court.homography, axis, value, start, end)
-    cv2.polylines(overlay, [projected.round().astype(np.int32)], False, MAGENTA, 2)
+    cv2.polylines(overlay, [projected.round().astype(np.int32)], False, YELLOW, 2)
 
     for i, (x, y) in enumerate(court.corners):
         cv2.circle(overlay, (int(round(x)), int(round(y))), 6, RED, -1)
         cv2.putText(overlay, str(i), (int(x) + 10, int(y)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, RED, 2)
-    cv2.putText(overlay, "yellow = predicted court lines, white = real paint",
-                (18, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.6, YELLOW, 2)
-    cv2.putText(overlay, "magenta = net FOOT (on the floor). net TOP is 1.55m up,",
-                (18, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.6, MAGENTA, 2)
+    cv2.putText(overlay, "magenta = predicted court lines, white = real paint",
+                (18, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.6, MAGENTA, 2)
+    cv2.putText(overlay, "yellow = net FOOT (on the floor). net TOP is 1.55m up,",
+                (18, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.6, YELLOW, 2)
     cv2.putText(overlay, "off the court plane, so this homography cannot place it.",
-                (18, 74), cv2.FONT_HERSHEY_SIMPLEX, 0.6, MAGENTA, 2)
+                (18, 74), cv2.FONT_HERSHEY_SIMPLEX, 0.6, YELLOW, 2)
     return overlay
 
 

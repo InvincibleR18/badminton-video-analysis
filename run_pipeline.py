@@ -17,8 +17,8 @@ WHAT IT WRITES, per clip, under out/<clip>/:
                               drawn over the paint
     shuttle_detection/        the track, and the network's heatmaps beside the
                               frames they came from
-    player_pose/              both players' joints, and an overlay video that is
-                              the only way to see whether near and far ever swap
+    player_pose/              both players' joints, frame by frame. Drawn in
+                              review.mp4 rather than in a video of its own
     hit_detection/            every candidate frame with the numbers behind it,
                               and which ones became events
     hit_attribution/          who the model says hit each one, and its raw
@@ -77,7 +77,6 @@ from player_pose import (
     detect_person_boxes_yolox,
     estimate_joints_rtmpose,
     keep_boxes_on_court,
-    pose_frame,
 )
 from shuttle_detection import (
     MODEL_HEIGHT,
@@ -272,8 +271,9 @@ def run_poses(frames, court, fps: float, out_dir: str, row: dict):
     Cached like the shuttle track and for the same reason: the two networks together
     take minutes per clip while everything after them takes seconds.
 
-    The overlay is rewritten every run even when the poses are cached, because it
-    costs a few seconds and it is the only thing here anyone actually looks at.
+    No overlay video of its own: review.mp4 carries the same skeletons alongside the
+    court, the shuttle and the verdict, and one video that answers every question
+    beats two that each answer part of one.
 
     The court is used but not required. Without it every detected person is passed to
     the joint model and the two players are picked by image position instead, which
@@ -299,13 +299,6 @@ def run_poses(frames, court, fps: float, out_dir: str, row: dict):
             )
         players = carry_forward_missing(assignments)
         write_player_poses(poses_path, players)
-
-    height, width = frames[0].shape[:2]
-    writer = cv2.VideoWriter(f"{out_dir}/overlay.mp4",
-                             cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
-    for frame, entry in zip(frames, players):
-        writer.write(pose_frame(frame, entry))
-    writer.release()
 
     def seen(role: str) -> float:
         """Frames where this player was actually detected, not carried over."""
@@ -419,14 +412,17 @@ def write_review_video(frames, track, events, court, players, verdicts, fps: flo
     # Both captions, one above the other, held for the same span. They answer
     # different questions - the shuttle's motion says a hit happened here, the model
     # says who - and the frames where they disagree are the ones worth stopping on,
-    # which is only visible if both are on screen at once. The event's own frame
-    # number goes in the top line so holding it for a while does not lose track of
-    # which frame was actually picked.
+    # which is only visible if both are on screen at once.
+    #
+    # The top line names the rule that caught the hit, because the rules fail in
+    # different ways: "serve" is a separate rule that fires once at the start, and
+    # knowing an event came from it rather than from the shuttle turning is the
+    # difference between two quite different things to go and check.
     lines: dict[int, list[tuple[str, tuple]]] = {}
     for event in events:
         for offset in range(VERDICT_FRAMES):
             lines.setdefault(event.frame + offset, []).append(
-                (f"HIT @{event.frame}", YELLOW)
+                (f"HIT {event.caught_by}", YELLOW)
             )
     for frame, entry in (verdict_labels(verdicts) if verdicts else {}).items():
         lines.setdefault(frame, []).append(entry)
