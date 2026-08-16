@@ -275,10 +275,10 @@ def run_poses(frames, court, fps: float, out_dir: str, row: dict):
     court, the shuttle and the verdict, and one video that answers every question
     beats two that each answer part of one.
 
-    The court is used but not required. Without it every detected person is passed to
-    the joint model and the two players are picked by image position instead, which
-    is worse - but a clip whose court was not found still needs its poses, and
-    n_on_court in the table shows when that happened by being the whole crowd.
+    A court is required, and the caller must not call this without one. Who is
+    playing is decided by who is standing on the court, and with no court that
+    question has no answer - see keep_boxes_on_court for what accepting a guess
+    instead actually cost.
     """
     os.makedirs(out_dir, exist_ok=True)
     poses_path = f"{out_dir}/poses.csv"
@@ -547,12 +547,19 @@ def process_clip(video_path: str) -> dict:
             f"shuttle: {traceback.format_exc(limit=1).strip()}"
         return row
 
-    try:
-        players = run_poses(frames, court, fps, f"{out_dir}/player_pose", row)
-    except Exception:
-        players = None
+    # No court, no poses and no attribution. Both stages answer "which of these
+    # people is playing", and without the homography that question cannot be asked -
+    # only guessed at, which is worse than declining.
+    players = None
+    if court is None:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
-            f"poses: {traceback.format_exc(limit=1).strip()}"
+            "poses: skipped, no court"
+    else:
+        try:
+            players = run_poses(frames, court, fps, f"{out_dir}/player_pose", row)
+        except Exception:
+            row["error"] = (row["error"] + " | " if row["error"] else "") + \
+                f"poses: {traceback.format_exc(limit=1).strip()}"
 
     try:
         events = run_hits(track, fps, width, height,
@@ -563,7 +570,7 @@ def process_clip(video_path: str) -> dict:
         return row
 
     verdicts = model_hits = None
-    if players is not None:
+    if players is not None and court is not None:
         try:
             verdicts, model_hits = run_attribution(
                 track, players, events, width, height,

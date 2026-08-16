@@ -132,17 +132,23 @@ def is_on_court(
 
 def keep_boxes_on_court(
     boxes: np.ndarray,
-    court: Court | None,
+    court: Court,
     side_margin_m: float = ON_COURT_MARGIN_SIDE_M,
     end_margin_m: float = ON_COURT_MARGIN_END_M,
 ) -> np.ndarray:
     """The boxes worth running the joint model on.
 
-    With no court every box is kept. That is the honest thing to do rather than
-    guessing: a clip whose court was not found is exactly the clip where a guess
-    would be wrong, and assign_near_far falls back to image position for it.
+    A court is required. There was a version of this that kept every box when the
+    court was missing, on the reasoning that keeping everything is more honest than
+    guessing. It is not: it hands the choice of who the players are to a confidence
+    ranking that was never meant to tell a player from a spectator, and on one clip
+    with the court missing that picked two of ten people and tracked them all the way
+    through, producing nineteen hits for the near player and three for the far one.
+
+    Without the court there is no way to know who is standing on it, so the caller
+    should skip the clip rather than accept an answer built on a guess.
     """
-    if court is None or len(boxes) == 0:
+    if len(boxes) == 0:
         return boxes
     ground = np.array([box_ground_point(b) for b in boxes])
     metres = to_court_metres(ground, court)
@@ -150,14 +156,14 @@ def keep_boxes_on_court(
 
 
 def assign_near_far(
-    people: list[PersonPose], court: Court | None
+    people: list[PersonPose], court: Court
 ) -> tuple[PersonPose | None, PersonPose | None]:
     """Of the people handed in, which is the near player and which the far one.
 
-    The two most confident are taken to be the players, then ordered by depth. With
-    a court, depth is the court y their feet map to; without one it is image y,
-    which is the same ordering for any camera behind the baseline and is only a
-    fallback because it stops being true if the camera is ever moved.
+    The two most confident are taken to be the players, then ordered by how far up
+    the court their feet map to. That ranking is only safe because keep_boxes_on_court
+    has already reduced the field to people standing on the court - among ten people
+    including the crowd it would be close to arbitrary.
 
     When only one person is present there is nobody to compare against, so the
     halfway line has to be used instead, and its weakness applies: a player who is
@@ -169,17 +175,13 @@ def assign_near_far(
     ranked = sorted(people, key=lambda p: p.mean_joint_score, reverse=True)[:2]
 
     def depth(person: PersonPose) -> float:
-        """Larger means nearer the camera."""
+        """How far up the court, in metres. Larger means nearer the camera."""
         point = pose_ground_point(person) or box_ground_point(np.array(person.box))
-        if court is None:
-            return point[1]
         metres = to_court_metres(np.array([point]), court)[0]
         return point[1] if np.isnan(metres[1]) else metres[1]
 
     if len(ranked) == 1:
         person = ranked[0]
-        if court is None:
-            return person, None
         return (person, None) if depth(person) > NET_DISTANCE_M else (None, person)
 
     first, second = sorted(ranked, key=depth, reverse=True)
