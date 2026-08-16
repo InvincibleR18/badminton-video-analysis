@@ -65,6 +65,12 @@ from .hit_classifier import CLASS_NAMES, FAR_HIT, NEAR_HIT, NO_HIT
 ATTRIBUTION_SEARCH_BAND = (-1, 9)
 ATTRIBUTION_RADIUS_FRAMES = 2
 
+# How sure the model has to be that *some* player hit the shuttle before
+# detect_model_hits treats it as a claim of its own. 0.8 rather than 0.95 because the
+# point of that function is to show what the model does unaided, including the parts
+# that are wrong; a strict threshold would hide the failure worth looking at.
+MODEL_HIT_THRESHOLD = 0.8
+
 
 class HitAttribution(NamedTuple):
     """Who the model says hit the shuttle at one of our detected hits.
@@ -151,6 +157,59 @@ def attribute_hit_events(
             n_windows=int(len(pooled)),
         ))
     return verdicts
+
+
+def detect_model_hits(
+    probs: np.ndarray,
+    claim_frames: np.ndarray,
+    threshold: float = MODEL_HIT_THRESHOLD,
+    radius: int = ATTRIBUTION_RADIUS_FRAMES,
+) -> list[HitAttribution]:
+    """Every hit the model claims on its own, with nothing else consulted.
+
+    This is the model used as a detector rather than as an answer to one: it finds
+    its own hits instead of being asked about ours. Kept separate from
+    attribute_hit_events on purpose, so the two can be drawn side by side and
+    disagreements are visible rather than hidden by one gating the other.
+
+    A claim is a run of consecutive frames where the model believes some player hit
+    the shuttle. The run is reported at its first frame, which measured a median of
+    one frame from the true impact on kwyoke's labelled data, so it lines up with
+    what the trajectory reports without needing a correction applied to it.
+
+    The verdict comes from pooling around the run's most player-confident frame, not
+    from the first frame, because the model sweeps between near and far during a
+    response - see anchor_frame.
+
+    Nothing is filtered by run length. Real hits produce runs of six to ten frames
+    and noise produces runs of one to three, so the length is worth showing rather
+    than quietly acting on; n_windows carries it.
+    """
+    believes = (probs[:, NEAR_HIT] + probs[:, FAR_HIT]) > threshold
+    hits, i = [], 0
+    while i < len(believes):
+        if not believes[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(believes) and believes[j + 1]:
+            j += 1
+
+        best = i + int(np.argmax(np.maximum(probs[i:j + 1, NEAR_HIT],
+                                            probs[i:j + 1, FAR_HIT])))
+        lo, hi = max(best - radius, 0), min(best + radius + 1, len(probs))
+        mean = probs[lo:hi].mean(axis=0)
+        mean = mean / mean.sum()
+        hits.append(HitAttribution(
+            frame=int(claim_frames[i]),
+            label=CLASS_NAMES[int(np.argmax(mean))],
+            prob_nohit=float(mean[0]),
+            prob_near=float(mean[1]),
+            prob_far=float(mean[2]),
+            n_windows=j - i + 1,        # how long the run was
+        ))
+        i = j + 1
+    return hits
 
 
 def alternation_breaks(verdicts: list[HitAttribution]) -> list[int]:

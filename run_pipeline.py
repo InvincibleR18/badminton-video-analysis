@@ -59,17 +59,17 @@ from court_detection import (
     zoom_court_corners,
 )
 from hit_attribution import (
-    VERDICT_FRAMES,
     alternation_breaks,
     attribute_hit_events,
     build_feature_frames,
+    detect_model_hits,
     load_hit_classifier,
     predict_hit_classes,
     verdict_labels,
     window_features,
     window_frame_numbers,
 )
-from hit_detection import YELLOW, find_events, review_frame
+from hit_detection import HIT_LABEL_FRAMES, YELLOW, find_events, review_frame
 from player_pose import (
     PlayerPoses,
     assign_near_far,
@@ -364,6 +364,10 @@ def run_attribution(track, players, events, width, height, out_dir, row):
 
     verdicts = attribute_hit_events(probs, claim_frames, [e.frame for e in events])
     breaks = alternation_breaks(verdicts)
+    # What the model claims with nothing else consulted. Written and drawn beside the
+    # verdicts rather than instead of them: the verdicts answer our hits, these are
+    # its own, and the whole point is to see where the two disagree.
+    model_hits = detect_model_hits(probs, claim_frames)
 
     with open(f"{out_dir}/attribution.csv", "w", newline="") as f:
         out = csv.writer(f)
@@ -378,6 +382,17 @@ def run_attribution(track, players, events, width, height, out_dir, row):
     # our events is worth keeping: where it fires and we found nothing is where the
     # two disagree, and that is the interesting place to look.
     np.save(f"{out_dir}/window_probs.npy", probs)
+
+    with open(f"{out_dir}/model_hits.csv", "w", newline="") as f:
+        out = csv.writer(f)
+        out.writerow(["frame", "label", "p_nohit", "p_near", "p_far", "run_frames",
+                      "matches_our_event"])
+        ours = [e.frame for e in events]
+        for h in model_hits:
+            near = [e for e in ours if -1 <= h.frame - e <= 9]
+            out.writerow([h.frame, h.label, round(h.prob_nohit, 4),
+                          round(h.prob_near, 4), round(h.prob_far, 4), h.n_windows,
+                          near[0] if near else ""])
 
     called = [f"{v.frame}:{v.label}" for v in verdicts]
     with open(f"{out_dir}/summary.txt", "w") as f:
@@ -396,10 +411,14 @@ def run_attribution(track, players, events, width, height, out_dir, row):
     row["attr_nohit"] = sum(v.label == "nohit" for v in verdicts)
     row["attr_breaks"] = len(breaks)
     row["attr_min_margin"] = round(min((v.margin for v in verdicts), default=0), 3)
-    return verdicts
+    row["model_hits"] = len(model_hits)
+    row["model_hits_unmatched"] = sum(
+        not any(-1 <= h.frame - e.frame <= 9 for e in events) for h in model_hits
+    )
+    return verdicts, model_hits
 
 
-def write_review_video(frames, track, events, court, players, verdicts, fps: float,
+def write_review_video(frames, track, events, court, players, model_hits, fps: float,
                        path: str) -> None:
     """The one video that shows everything the pipeline currently knows.
 
@@ -409,22 +428,22 @@ def write_review_video(frames, track, events, court, players, verdicts, fps: flo
     """
     height, width = frames[0].shape[:2]
 
-    # Both captions, one above the other, held for the same span. They answer
-    # different questions - the shuttle's motion says a hit happened here, the model
-    # says who - and the frames where they disagree are the ones worth stopping on,
-    # which is only visible if both are on screen at once.
+    # Two independent signals, neither gating the other. The top line is what the
+    # shuttle's motion found and why; the bottom is what the model claims entirely on
+    # its own. They are drawn wherever each happens, so a frame can carry one, both or
+    # neither, and where only one appears is exactly where they disagree.
     #
-    # The top line names the rule that caught the hit, because the rules fail in
-    # different ways: "serve" is a separate rule that fires once at the start, and
-    # knowing an event came from it rather than from the shuttle turning is the
-    # difference between two quite different things to go and check.
+    # The top line names the rule that caught the hit, because the rules fail
+    # differently: "serve" is a separate rule that fires once at the start, and
+    # "direction" and "speed" are the two velocity checks, either or both of which can
+    # be what noticed.
     lines: dict[int, list[tuple[str, tuple]]] = {}
     for event in events:
-        for offset in range(VERDICT_FRAMES):
+        for offset in range(HIT_LABEL_FRAMES):
             lines.setdefault(event.frame + offset, []).append(
                 (f"HIT {event.caught_by}", YELLOW)
             )
-    for frame, entry in (verdict_labels(verdicts) if verdicts else {}).items():
+    for frame, entry in verdict_labels(model_hits or [], show_run_length=True).items():
         lines.setdefault(frame, []).append(entry)
 
     by_frame = {p.frame: p for p in players} if players else {}
@@ -496,7 +515,7 @@ def process_clip(video_path: str) -> dict:
         "pose_far_conf": "", "pose_on_court_median": "", "serve_frame": "",
         "n_events": "", "event_frames": "", "smallest_gap": "", "attr_near": "",
         "attr_far": "", "attr_nohit": "", "attr_breaks": "", "attr_min_margin": "",
-        "error": "",
+        "model_hits": "", "model_hits_unmatched": "", "error": "",
     }
     out_dir = f"{OUT_ROOT}/{row['clip']}"
 
@@ -543,17 +562,18 @@ def process_clip(video_path: str) -> dict:
             f"hits: {traceback.format_exc(limit=1).strip()}"
         return row
 
-    verdicts = None
+    verdicts = model_hits = None
     if players is not None:
         try:
-            verdicts = run_attribution(track, players, events, width, height,
-                                       f"{out_dir}/hit_attribution", row)
+            verdicts, model_hits = run_attribution(
+                track, players, events, width, height,
+                f"{out_dir}/hit_attribution", row)
         except Exception:
             row["error"] = (row["error"] + " | " if row["error"] else "") + \
                 f"attribution: {traceback.format_exc(limit=1).strip()}"
 
     try:
-        write_review_video(frames, track, events, court, players, verdicts, fps,
+        write_review_video(frames, track, events, court, players, model_hits, fps,
                            f"{out_dir}/review.mp4")
     except Exception:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \

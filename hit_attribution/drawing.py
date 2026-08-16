@@ -48,15 +48,20 @@ def verdict_text(verdict: HitAttribution) -> str:
     return f"{name}  p={best:.2f}"
 
 
-def verdict_labels(verdicts: list[HitAttribution]) -> dict[int, tuple[str, tuple]]:
+def verdict_labels(verdicts: list[HitAttribution],
+                   show_run_length: bool = False) -> dict[int, tuple[str, tuple]]:
     """Which frames carry a verdict, what it says, and in what colour.
 
-    Same shape as hit_detection.hit_labels, so the runner can hand either to the
-    review frame without knowing which it has.
+    show_run_length appends how many frames the model believed a hit for. Worth
+    seeing on the model's own claims, where a run of one or two frames is the shape
+    noise takes and a real hit runs six to ten; pointless on verdicts about hits the
+    trajectory found, where the run was not what decided anything.
     """
     labels: dict[int, tuple[str, tuple]] = {}
     for verdict in verdicts:
         text = verdict_text(verdict)
+        if show_run_length:
+            text += f"  ({verdict.n_windows}f)"
         colour = _COLOURS.get(verdict.label, NOHIT_COLOUR)
         for offset in range(VERDICT_FRAMES):
             labels.setdefault(verdict.frame + offset, (text, colour))

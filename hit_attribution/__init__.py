@@ -38,11 +38,13 @@ sensitive to.
 from .attribution import (
     ATTRIBUTION_RADIUS_FRAMES,
     ATTRIBUTION_SEARCH_BAND,
+    MODEL_HIT_THRESHOLD,
 
     HitAttribution,
     alternation_breaks,
     anchor_frame,
     attribute_hit_events,
+    detect_model_hits,
 )
 from .drawing import VERDICT_FRAMES, verdict_labels, verdict_text
 from .features import (
@@ -67,11 +69,13 @@ from .hit_classifier import (
 __all__ = [
     "ATTRIBUTION_RADIUS_FRAMES",
     "ATTRIBUTION_SEARCH_BAND",
+    "MODEL_HIT_THRESHOLD",
 
     "HitAttribution",
     "alternation_breaks",
     "anchor_frame",
     "attribute_hit_events",
+    "detect_model_hits",
     "VERDICT_FRAMES",
     "verdict_labels",
     "verdict_text",
