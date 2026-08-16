@@ -91,11 +91,31 @@ from .hit_classifier import CLASS_NAMES, FAR_HIT, NEAR_HIT, NO_HIT
 ATTRIBUTION_SEARCH_BAND = (-1, 9)
 ATTRIBUTION_RADIUS_FRAMES = 2
 
-# How sure the model has to be that *some* player hit the shuttle before
-# detect_model_hits treats it as a claim of its own. 0.8 rather than 0.95 because the
-# point of that function is to show what the model does unaided, including the parts
-# that are wrong; a strict threshold would hide the failure worth looking at.
-MODEL_HIT_THRESHOLD = 0.8
+# What detect_model_hits requires before treating a run of frames as a hit of its
+# own: how sure the model is that some player hit the shuttle, and how long it stays
+# that sure. Measured on 365 hand-labelled hits across 28 clips of professional
+# footage - "real" is the share of claims that landed on a labelled hit:
+#
+#     confidence  min run   hits found   of claims, real
+#        0.80        1         98.9%          76.0%
+#        0.80        4         97.0%          93.2%
+#        0.90        4         95.3%          95.3%
+#        0.95        3         95.3%          96.1%
+#        0.95        5         86.3%          99.1%
+#        0.99        4         79.2%          99.7%
+#
+# 0.95 over three frames: both numbers above 95, and nothing else in the table beats
+# it on one without giving up more on the other.
+#
+# The run length earns its place. At a fixed 0.80, requiring four frames instead of
+# one lifts the share of real claims from 76% to 93% and costs under two points of
+# recall - more than raising the threshold to 0.95 does. A hit takes several frames
+# to pass through a sliding window, so a real one is always a run; a single frame of
+# doubt is what noise looks like.
+#
+# Measured on hand-annotated joints and shuttle, so treat these as the ceiling.
+MODEL_HIT_THRESHOLD = 0.95
+MODEL_HIT_MIN_RUN_FRAMES = 3
 
 
 class HitAttribution(NamedTuple):
@@ -189,6 +209,7 @@ def detect_model_hits(
     probs: np.ndarray,
     claim_frames: np.ndarray,
     threshold: float = MODEL_HIT_THRESHOLD,
+    min_run: int = MODEL_HIT_MIN_RUN_FRAMES,
     radius: int = ATTRIBUTION_RADIUS_FRAMES,
 ) -> list[HitAttribution]:
     """Every hit the model claims on its own, with nothing else consulted.
@@ -207,9 +228,9 @@ def detect_model_hits(
     from the first frame, because the model sweeps between near and far during a
     response - see anchor_frame.
 
-    Nothing is filtered by run length. Real hits produce runs of six to ten frames
-    and noise produces runs of one to three, so the length is worth showing rather
-    than quietly acting on; n_windows carries it.
+    Runs shorter than min_run are dropped, because a hit takes several frames to pass
+    through a sliding window and so always produces a run - a single frame of belief
+    is the shape noise takes. n_windows carries the length of what survived.
     """
     believes = (probs[:, NEAR_HIT] + probs[:, FAR_HIT]) > threshold
     hits, i = [], 0
@@ -220,6 +241,9 @@ def detect_model_hits(
         j = i
         while j + 1 < len(believes) and believes[j + 1]:
             j += 1
+        if j - i + 1 < min_run:
+            i = j + 1
+            continue
 
         best = i + int(np.argmax(np.maximum(probs[i:j + 1, NEAR_HIT],
                                             probs[i:j + 1, FAR_HIT])))

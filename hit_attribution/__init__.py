@@ -38,6 +38,7 @@ sensitive to.
 from .attribution import (
     ATTRIBUTION_RADIUS_FRAMES,
     ATTRIBUTION_SEARCH_BAND,
+    MODEL_HIT_MIN_RUN_FRAMES,
     MODEL_HIT_THRESHOLD,
 
     HitAttribution,
@@ -69,6 +70,7 @@ from .hit_classifier import (
 __all__ = [
     "ATTRIBUTION_RADIUS_FRAMES",
     "ATTRIBUTION_SEARCH_BAND",
+    "MODEL_HIT_MIN_RUN_FRAMES",
     "MODEL_HIT_THRESHOLD",
 
     "HitAttribution",
