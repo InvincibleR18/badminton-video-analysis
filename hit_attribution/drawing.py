@@ -19,9 +19,13 @@ from .hit_classifier import CLASS_NAMES, NO_HIT
 # closest events on the reference rally are 20 frames apart.
 VERDICT_FRAMES = 12
 
-NEAR_COLOUR = (80, 220, 80)
-FAR_COLOUR = (240, 160, 60)
-NOHIT_COLOUR = (150, 150, 150)
+# Bright and saturated, and always drawn on the dark chip that
+# hit_detection.drawing.draw_caption puts behind every caption. The court is green
+# and one of the skeletons is too, so a mid-tone colour on its own washes out over
+# exactly the parts of the frame a verdict has to be read against.
+NEAR_COLOUR = (0, 255, 0)        # green, matching the near player's skeleton
+FAR_COLOUR = (255, 180, 0)       # azure, matching the far player's
+NOHIT_COLOUR = (210, 210, 210)   # grey: no player named
 
 _COLOURS = {"near": NEAR_COLOUR, "far": FAR_COLOUR, CLASS_NAMES[NO_HIT]: NOHIT_COLOUR}
 

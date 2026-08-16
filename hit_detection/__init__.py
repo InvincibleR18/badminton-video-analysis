@@ -19,7 +19,7 @@ from .hits import (
     find_serve_by_first_flight,
     rounding_step,
 )
-from .drawing import HIT_LABEL_FRAMES, hit_labels, review_frame
+from .drawing import HIT_LABEL_FRAMES, YELLOW, draw_caption, hit_labels, review_frame
 
 __all__ = [
     "Event",
@@ -29,6 +29,8 @@ __all__ = [
     "find_serve_by_first_flight",
     "rounding_step",
     "HIT_LABEL_FRAMES",
+    "YELLOW",
+    "draw_caption",
     "hit_labels",
     "review_frame",
 ]

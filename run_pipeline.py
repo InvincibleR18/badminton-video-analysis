@@ -59,6 +59,7 @@ from court_detection import (
     zoom_court_corners,
 )
 from hit_attribution import (
+    VERDICT_FRAMES,
     alternation_breaks,
     attribute_hit_events,
     build_feature_frames,
@@ -68,7 +69,7 @@ from hit_attribution import (
     window_features,
     window_frame_numbers,
 )
-from hit_detection import find_events, hit_labels, review_frame
+from hit_detection import YELLOW, find_events, review_frame
 from player_pose import (
     PlayerPoses,
     assign_near_far,
@@ -414,21 +415,28 @@ def write_review_video(frames, track, events, court, players, verdicts, fps: flo
     one stage falling over should cost its own output and nothing else.
     """
     height, width = frames[0].shape[:2]
-    # The verdict replaces the plain hit caption where there is one, because the
-    # question being checked is whether this hit went to the right player, and that
-    # reads best as a single line of text next to the shuttle.
-    plain = hit_labels(events)
-    verdict = verdict_labels(verdicts) if verdicts else {}
+
+    # Both captions, one above the other, held for the same span. They answer
+    # different questions - the shuttle's motion says a hit happened here, the model
+    # says who - and the frames where they disagree are the ones worth stopping on,
+    # which is only visible if both are on screen at once. The event's own frame
+    # number goes in the top line so holding it for a while does not lose track of
+    # which frame was actually picked.
+    lines: dict[int, list[tuple[str, tuple]]] = {}
+    for event in events:
+        for offset in range(VERDICT_FRAMES):
+            lines.setdefault(event.frame + offset, []).append(
+                (f"HIT {event.caught_by} @{event.frame}", YELLOW)
+            )
+    for frame, entry in (verdict_labels(verdicts) if verdicts else {}).items():
+        lines.setdefault(frame, []).append(entry)
+
     by_frame = {p.frame: p for p in players} if players else {}
     writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps,
                              (width, height))
     for frame, peak in zip(frames, track):
-        if peak.frame in verdict:
-            text, colour = verdict[peak.frame]
-        else:
-            text, colour = plain.get(peak.frame), (0, 255, 255)
-        writer.write(review_frame(frame, peak, text, court,
-                                  by_frame.get(peak.frame), colour))
+        writer.write(review_frame(frame, peak, lines.get(peak.frame), court,
+                                  by_frame.get(peak.frame)))
     writer.release()
 
 
