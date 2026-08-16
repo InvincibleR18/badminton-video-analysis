@@ -16,7 +16,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .hit_classifier import CLASS_NAMES, NO_HIT
+from .hit_classifier import CLASS_NAMES, FAR_HIT, NEAR_HIT, NO_HIT
 
 # Where to look, relative to the frame the shuttle was struck, and how wide.
 #
@@ -31,24 +31,39 @@ from .hit_classifier import CLASS_NAMES, NO_HIT
 # takes a few frames of the shuttle leaving the racket before the evidence of a hit
 # is inside that window at all.
 #
-# How wide to pool is a trade, and it was measured on 302 labelled hits against as
-# many control frames chosen far from any hit:
+# Rather than pool at that fixed +4, each hit picks its own anchor by looking at what
+# the model actually did nearby, then averages two frames either side of it.
 #
-#     rule                right player   said nothing   invented a hit
-#     mean -1..+9             76.2%          15.9%           14.6%
-#     mean +3..+5             78.5%          11.6%           18.5%
-#     max over -1..+9         85.4%           2.0%           47.7%
+# Measured on 302 labelled hits against as many control frames chosen far from any
+# hit, the second being the frame-619 failure in miniature:
 #
-# Three frames on the peak beat the wide average at the job that matters - naming the
-# player - and halve the cases where a real hit is reported as nothing. Reaching wider
-# only adds the tails of the response, which are mostly the background either side.
+#     anchor and width       right player   said nothing   invented a hit
+#     fixed +4, +-1              78.5%          11.6%           18.5%
+#     first over 0.95, +-2       85.1%           6.0%           38.7%
+#     max(near, far), +-1        84.4%           4.0%           41.7%
+#     max(near, far), +-2        83.1%           6.0%           37.7%
 #
-# Taking the single strongest frame instead is better still at finding hits, and
-# unusable: it invents a hit at nearly half of the frames where nothing happened,
-# because there is always some frame in an eleven-frame stretch that looks like
-# something. That is the frame-619 failure, and it is the reason for pooling at all.
-ATTRIBUTION_PEAK_OFFSET_FRAMES = 4
-ATTRIBUTION_RADIUS_FRAMES = 1
+# Letting the hit choose its anchor is worth five to seven points, because a fixed
+# offset is an average over responses that actually start early, late, or barely at
+# all - the serve on the reference rally being one that started late and ran four
+# frames instead of nine.
+#
+# The anchor is the frame most confident about a SPECIFIC player, not the frame most
+# confident that something happened. Those sound alike and are not: near+far saturates
+# at 1.0 across the whole response, so it cannot pick a spot inside it and lands
+# wherever the response began. That matters because the model sweeps during a
+# response. At the reference serve it reads near 0.79 at frame 331 and far 0.86 at
+# 335, and the far player served - so anchoring at the start gets it exactly wrong,
+# which is what "first over 0.95" did despite scoring a shade higher on their data.
+# The two are within two hits of each other there, and only one of them is right on
+# the case that can be checked by eye.
+#
+# The cost is real: searching a band for the best-looking frame finds one even where
+# nothing happened, so false hits at quiet frames roughly double. That only bites
+# where something asks about a frame with no hit in it, which for now is the landing
+# at the end of a rally, and the trajectory can rule that out without the model.
+ATTRIBUTION_SEARCH_BAND = (-1, 9)
+ATTRIBUTION_RADIUS_FRAMES = 2
 
 
 class HitAttribution(NamedTuple):
@@ -77,27 +92,51 @@ class HitAttribution(NamedTuple):
         return self.label != CLASS_NAMES[NO_HIT]
 
 
+def anchor_frame(
+    probs: np.ndarray,
+    claim_frames: np.ndarray,
+    frame: int,
+    band: tuple[int, int] = ATTRIBUTION_SEARCH_BAND,
+) -> int | None:
+    """Which frame to pool around, for a hit called at `frame`.
+
+    The frame in the band where the model is most confident about one particular
+    player - the largest of near and far, not the largest of near plus far. The sum
+    is 1 minus the chance nothing happened, so it pins to 1.0 across the whole
+    response and picks out its beginning rather than its best part.
+
+    None when the band lies outside the clip, which happens at the first thirteen
+    frames, where no window has been computed yet.
+    """
+    in_band = (claim_frames >= frame + band[0]) & (claim_frames <= frame + band[1])
+    if not in_band.any():
+        return None
+    idx = np.flatnonzero(in_band)
+    best_player = np.maximum(probs[idx, NEAR_HIT], probs[idx, FAR_HIT])
+    return int(claim_frames[idx[int(np.argmax(best_player))]])
+
+
 def attribute_hit_events(
     probs: np.ndarray,
     claim_frames: np.ndarray,
     event_frames: list[int],
     radius: int = ATTRIBUTION_RADIUS_FRAMES,
-    peak_offset: int = ATTRIBUTION_PEAK_OFFSET_FRAMES,
 ) -> list[HitAttribution]:
     """One verdict per detected hit.
 
     probs and claim_frames come from the classifier and window_frame_numbers and are
     the same length: claim_frames[i] is the frame probs[i] is about.
 
-    An event with no windows near it - which happens at the very start of a clip,
+    An event with no answers near it - which happens at the very start of a clip,
     where the first thirteen frames are covered by no window at all - gets a verdict
     of "nohit" with zero windows behind it, and n_windows says so rather than the
     caller having to infer it from suspiciously round probabilities.
     """
     verdicts = []
     for frame in event_frames:
-        near_enough = np.abs(claim_frames - (frame + peak_offset)) <= radius
-        pooled = probs[near_enough]
+        anchor = anchor_frame(probs, claim_frames, frame)
+        pooled = probs[np.abs(claim_frames - anchor) <= radius] if anchor is not None \
+            else probs[:0]
         if len(pooled) == 0:
             verdicts.append(HitAttribution(frame, CLASS_NAMES[NO_HIT], 1.0, 0.0, 0.0, 0))
             continue

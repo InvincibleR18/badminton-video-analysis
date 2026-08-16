@@ -36,10 +36,12 @@ sensitive to.
 """
 
 from .attribution import (
-    ATTRIBUTION_PEAK_OFFSET_FRAMES,
     ATTRIBUTION_RADIUS_FRAMES,
+    ATTRIBUTION_SEARCH_BAND,
+
     HitAttribution,
     alternation_breaks,
+    anchor_frame,
     attribute_hit_events,
 )
 from .drawing import VERDICT_FRAMES, verdict_labels, verdict_text
@@ -63,10 +65,12 @@ from .hit_classifier import (
 )
 
 __all__ = [
-    "ATTRIBUTION_PEAK_OFFSET_FRAMES",
     "ATTRIBUTION_RADIUS_FRAMES",
+    "ATTRIBUTION_SEARCH_BAND",
+
     "HitAttribution",
     "alternation_breaks",
+    "anchor_frame",
     "attribute_hit_events",
     "VERDICT_FRAMES",
     "verdict_labels",
