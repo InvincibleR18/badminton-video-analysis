@@ -43,21 +43,33 @@ N_FEATURES = 2 + 2 * N_JOINTS * 2   # shuttle xy, then two players' xy joints
 # Below this the shuttle is reported as not detected rather than as a position.
 #
 # Our detector returns a position for every frame whether or not it found anything,
-# and when it found nothing that position is the brightest patch of an empty picture,
-# jumping hundreds of pixels between frames. Passing those through as real positions
-# is worse than saying nothing, because the model was taught that (0,0) means "not
-# detected" and has no code for "here is a number, ignore it".
+# and when it found nothing that position is the brightest patch of an empty picture.
+# Passing those through as real positions is worse than saying nothing, because the
+# model was taught that (0,0) means "not detected" and has no code for "here is a
+# number, ignore it".
 #
-# 0.5 is the threshold the rest of the project already uses for whether a frame is
-# tracked, so this does not introduce a second definition.
+# Where to put the line is decided by how far the reported point moves between
+# frames, which is independent of the model and of the confidence number itself. A
+# real shuttle moves a few pixels; noise teleports. On the reference rally:
 #
-# Zeroing here is not a loss at the moment that matters, even though that is exactly
-# where our detector is least sure: in kwyoke's own training features the shuttle is
-# missing on 22.7% of hit frames against 18.5% overall, so a gap at impact is normal
-# in the data the model learned from. On the reference rally this zeroes 49% of
-# frames against their 18.5%, which is a real difference in detector quality and is
-# worth knowing, but it is a difference in degree rather than in kind.
-MIN_SHUTTLE_CONFIDENCE = 0.5
+#     confidence   n   median jump   frames jumping >150px
+#      0.0-0.1    265      3.7 px            21%
+#      0.1-0.2     34      2.6 px             9%
+#      0.2-0.3     11      3.4 px             0%
+#      0.3-0.4      8      2.6 px             0%
+#      0.5-0.6     30     23.8 px             0%
+#
+# The teleporting is confined below 0.2, so a detection at 0.3 is a real sighting of
+# the shuttle and the 0.5 this started at was discarding good data. Raising the floor
+# also does not help at the moment it matters most: in kwyoke's own training features
+# the shuttle is missing on 22.7% of hit frames against 18.5% overall, so a gap at
+# impact is normal in what the model learned from.
+#
+# 0.3 rather than 0.2 for headroom, since the 0.2-0.3 bucket is only eleven frames.
+# On the one rally that can be checked by eye this also recovers the serve, which 0.5
+# missed entirely - but the serve's label is unstable between 0.1 and 0.3 there, so
+# that is a tiebreak and not the reason. The multi-clip run is what should settle it.
+MIN_SHUTTLE_CONFIDENCE = 0.3
 
 
 def build_feature_frames(

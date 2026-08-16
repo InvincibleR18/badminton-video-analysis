@@ -31,15 +31,19 @@ _COLOURS = {"near": NEAR_COLOUR, "far": FAR_COLOUR, CLASS_NAMES[NO_HIT]: NOHIT_C
 
 
 def verdict_text(verdict: HitAttribution) -> str:
-    """One line: who hit it, how sure, and how close the runner-up was.
+    """One line: who hit it, and how sure.
 
-    The margin is shown because a verdict is only worth trusting as far as it beats
-    the alternative, and the two numbers together say more than either alone.
+    Only those two, because the three probabilities always sum to one, so the
+    winner's share already says how much was left for everything else. The margin
+    over the runner-up is a second view of the same thing and is kept in
+    attribution.csv, where it can be sorted on, rather than on screen where it is one
+    more number to read past.
     """
     if verdict.n_windows == 0:
         return "no model output here"
     name = {"near": "NEAR", "far": "FAR"}.get(verdict.label, "NO HIT")
-    return f"{name}  p={max(verdict.prob_nohit, verdict.prob_near, verdict.prob_far):.2f}  margin={verdict.margin:.2f}"
+    best = max(verdict.prob_nohit, verdict.prob_near, verdict.prob_far)
+    return f"{name}  p={best:.2f}"
 
 
 def verdict_labels(verdicts: list[HitAttribution]) -> dict[int, tuple[str, tuple]]:

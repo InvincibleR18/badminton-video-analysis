@@ -426,7 +426,7 @@ def write_review_video(frames, track, events, court, players, verdicts, fps: flo
     for event in events:
         for offset in range(VERDICT_FRAMES):
             lines.setdefault(event.frame + offset, []).append(
-                (f"HIT {event.caught_by} @{event.frame}", YELLOW)
+                (f"HIT @{event.frame}", YELLOW)
             )
     for frame, entry in (verdict_labels(verdicts) if verdicts else {}).items():
         lines.setdefault(frame, []).append(entry)
