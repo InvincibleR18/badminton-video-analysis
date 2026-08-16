@@ -75,7 +75,7 @@ from player_pose import (
     assign_near_far,
     carry_forward_missing,
     detect_person_boxes_yolox,
-    estimate_joints_rtmpose,
+    estimate_joints,
     keep_boxes_on_court,
 )
 from shuttle_detection import (
@@ -289,7 +289,7 @@ def run_poses(frames, court, fps: float, out_dir: str, row: dict):
     else:
         boxes_per_frame = detect_person_boxes_yolox(frames)
         on_court = [keep_boxes_on_court(b, court) for b in boxes_per_frame]
-        people_per_frame = estimate_joints_rtmpose(frames, on_court)
+        people_per_frame = estimate_joints(frames, on_court)
 
         assignments = []
         for i, (kept, people) in enumerate(zip(on_court, people_per_frame)):

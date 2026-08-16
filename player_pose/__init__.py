@@ -4,7 +4,7 @@ The stages run in order:
 
     detect_person_boxes_yolox   body_joints  - everyone on screen, as boxes
     keep_boxes_on_court         near_and_far - drop the crowd, using the court
-    estimate_joints_rtmpose     body_joints  - seventeen joints per surviving box
+    estimate_joints             body_joints  - seventeen joints per surviving box
     assign_near_far             near_and_far - which two are playing, and which is which
     carry_forward_missing       near_and_far - fill gaps where a player was lost
 
@@ -24,12 +24,16 @@ frame, which is how the assignment is checked.
 
 from .body_joints import (
     JOINT_NAMES,
+    POSE_DEVICE,
+    POSE_MODEL,
     LEFT_ANKLE,
     MIN_JOINT_SCORE,
     N_JOINTS,
     RIGHT_ANKLE,
     PersonPose,
     detect_person_boxes_yolox,
+    estimate_joints,
+    estimate_joints_hrnet,
     estimate_joints_rtmpose,
 )
 from .near_and_far import (
@@ -48,12 +52,16 @@ from .drawing import SKELETON, draw_players, pose_frame
 
 __all__ = [
     "JOINT_NAMES",
+    "POSE_DEVICE",
+    "POSE_MODEL",
     "LEFT_ANKLE",
     "MIN_JOINT_SCORE",
     "N_JOINTS",
     "RIGHT_ANKLE",
     "PersonPose",
     "detect_person_boxes_yolox",
+    "estimate_joints",
+    "estimate_joints_hrnet",
     "estimate_joints_rtmpose",
     "ON_COURT_MARGIN_END_M",
     "ON_COURT_MARGIN_SIDE_M",

@@ -98,6 +98,21 @@ MIN_JOINT_SCORE = 0.3
 # anything reads them; it would not be fine in a pipeline that used every detection.
 POSE_DEVICE = "mps"
 
+# HRNet-w48 at the same 384x288, which is the model kwyoke actually used, run through
+# MMPose. Config and weights are vendored into weights/hrnet rather than left in a
+# cloned mmpose checkout, so this does not depend on a directory nobody owns.
+HRNET_CONFIG = WEIGHTS_DIR / "hrnet" / "td-hm_hrnet-w48_8xb32-210e_coco-384x288.py"
+HRNET_WEIGHTS = WEIGHTS_DIR / "hrnet" / "hrnet_w48.pth"
+
+# Which joint model the pipeline uses: "rtmpose" or "hrnet".
+#
+# They are interchangeable - same seventeen joints, same order, same 384x288 crop -
+# and the only reason to prefer one is what it does to the near/far verdicts
+# downstream, which is a different question from which places joints better. HRNet is
+# what kwyoke trained that model on, so its joint placements are the ones it learned
+# to read; RTMPose is newer, and about twice as fast here.
+POSE_MODEL = "hrnet"
+
 
 class PersonPose(NamedTuple):
     """One person in one frame.
@@ -149,10 +164,53 @@ def detect_person_boxes_yolox(frames: list[np.ndarray]) -> list[np.ndarray]:
     ]
 
 
+def estimate_joints(
+    frames: list[np.ndarray], boxes_per_frame: list[np.ndarray],
+    model: str = POSE_MODEL,
+) -> list[list[PersonPose]]:
+    """Seventeen joints for each box handed in, from whichever model is selected.
+
+    The two produce the same thing in the same format, so everything downstream is
+    written against this rather than against either of them.
+    """
+    if model == "hrnet":
+        return estimate_joints_hrnet(frames, boxes_per_frame)
+    return estimate_joints_rtmpose(frames, boxes_per_frame)
+
+
+def estimate_joints_hrnet(
+    frames: list[np.ndarray], boxes_per_frame: list[np.ndarray]
+) -> list[list[PersonPose]]:
+    """Seventeen joints per box, from HRNet-w48 384x288 through MMPose.
+
+    Imported inside the function because MMPose pulls in torch, mmcv and mmdet, and a
+    run using RTMPose should not pay for that or fail if it is missing.
+    """
+    from mmpose.apis import inference_topdown, init_model
+
+    model = init_model(str(HRNET_CONFIG), str(HRNET_WEIGHTS), device=POSE_DEVICE)
+    people_per_frame = []
+    for frame, boxes in zip(frames, boxes_per_frame):
+        if len(boxes) == 0:
+            people_per_frame.append([])
+            continue
+        found = inference_topdown(model, frame, boxes[:, :4], bbox_format="xyxy")
+        people_per_frame.append([
+            PersonPose(
+                box=(float(b[0]), float(b[1]), float(b[2]), float(b[3])),
+                joints=np.asarray(r.pred_instances.keypoints[0], dtype=np.float64),
+                joint_scores=np.asarray(r.pred_instances.keypoint_scores[0],
+                                        dtype=np.float64),
+            )
+            for b, r in zip(boxes, found)
+        ])
+    return people_per_frame
+
+
 def estimate_joints_rtmpose(
     frames: list[np.ndarray], boxes_per_frame: list[np.ndarray]
 ) -> list[list[PersonPose]]:
-    """Seventeen joints for each box handed in.
+    """Seventeen joints for each box handed in, from RTMPose-x 384x288.
 
     Takes the boxes rather than finding them, so the caller can cut the list down to
     the people who might be playing first. One PersonPose per box, in the order the
