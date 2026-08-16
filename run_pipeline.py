@@ -418,8 +418,8 @@ def run_attribution(track, players, events, width, height, out_dir, row):
     return verdicts, model_hits
 
 
-def write_review_video(frames, track, events, court, players, model_hits, fps: float,
-                       path: str) -> None:
+def write_review_video(frames, track, events, court, players, verdicts, model_hits,
+                       fps: float, path: str) -> None:
     """The one video that shows everything the pipeline currently knows.
 
     players may be None when the pose stage failed, in which case this is the video
@@ -428,22 +428,28 @@ def write_review_video(frames, track, events, court, players, model_hits, fps: f
     """
     height, width = frames[0].shape[:2]
 
-    # Two independent signals, neither gating the other. The top line is what the
-    # shuttle's motion found and why; the bottom is what the model claims entirely on
-    # its own. They are drawn wherever each happens, so a frame can carry one, both or
-    # neither, and where only one appears is exactly where they disagree.
+    # Three lines, answering three different questions at the same frame:
     #
-    # The top line names the rule that caught the hit, because the rules fail
-    # differently: "serve" is a separate rule that fires once at the start, and
-    # "direction" and "speed" are the two velocity checks, either or both of which can
-    # be what noticed.
+    #   HIT <rule>    the shuttle's motion found a hit here, and which check noticed
+    #   at hit:       what the model says about THAT hit, asked because we asked
+    #   model:        what the model claims here entirely on its own
+    #
+    # The second is the one that says whether a hit the trajectory found is real. A
+    # confident "NO HIT" against a yellow HIT line is the trajectory being wrong, and
+    # that pairing is only visible with both on screen at the same frame.
+    #
+    # The third is the model unprompted, and where it appears without a yellow line
+    # above it, it is claiming a hit the trajectory missed - or inventing one.
     lines: dict[int, list[tuple[str, tuple]]] = {}
     for event in events:
         for offset in range(HIT_LABEL_FRAMES):
             lines.setdefault(event.frame + offset, []).append(
                 (f"HIT {event.caught_by}", YELLOW)
             )
-    for frame, entry in verdict_labels(model_hits or [], show_run_length=True).items():
+    for frame, entry in verdict_labels(verdicts or [], prefix="at hit: ").items():
+        lines.setdefault(frame, []).append(entry)
+    for frame, entry in verdict_labels(model_hits or [], prefix="model: ",
+                                       show_run_length=True).items():
         lines.setdefault(frame, []).append(entry)
 
     by_frame = {p.frame: p for p in players} if players else {}
@@ -580,8 +586,8 @@ def process_clip(video_path: str) -> dict:
                 f"attribution: {traceback.format_exc(limit=1).strip()}"
 
     try:
-        write_review_video(frames, track, events, court, players, model_hits, fps,
-                           f"{out_dir}/review.mp4")
+        write_review_video(frames, track, events, court, players, verdicts,
+                           model_hits, fps, f"{out_dir}/review.mp4")
     except Exception:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
             f"review: {traceback.format_exc(limit=1).strip()}"
