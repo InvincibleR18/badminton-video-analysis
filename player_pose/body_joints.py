@@ -83,6 +83,21 @@ MIN_BOX_SCORE = 0.3
 # from, so what goes downstream is filtered the way that model expects.
 MIN_JOINT_SCORE = 0.3
 
+# Where the two networks run. rtmlib maps "mps" onto onnxruntime's CoreML provider,
+# which puts them on the Apple GPU and Neural Engine instead of the CPU cores.
+#
+# Measured on the reference clip: 329 -> 35 ms/frame for the detector and 463 -> 55
+# for the joints, so a clip goes from about 516 seconds to 59. Nine times, and it is
+# the difference between a ten-clip run taking an afternoon and taking ten minutes.
+#
+# Checked before adopting, because a different execution provider is free to compute
+# something slightly different. Boxes agree to 0.4px. Joints agree to 1.8px on the
+# two players - and disagree by up to 46px on the crowd, where the model is guessing
+# at a half-occluded spectator and the argmax of a flat distribution can land
+# anywhere. That is fine here only because the court filter throws those away before
+# anything reads them; it would not be fine in a pipeline that used every detection.
+POSE_DEVICE = "mps"
+
 
 class PersonPose(NamedTuple):
     """One person in one frame.
@@ -126,7 +141,7 @@ def detect_person_boxes_yolox(frames: list[np.ndarray]) -> list[np.ndarray]:
         model_input_size=DETECTOR_INPUT_SIZE,
         score_thr=MIN_BOX_SCORE,
         backend="onnxruntime",
-        device="cpu",
+        device=POSE_DEVICE,
     )
     return [
         np.asarray(detector(frame), dtype=np.float64).reshape(-1, 4)
@@ -147,7 +162,7 @@ def estimate_joints_rtmpose(
         onnx_model=POSE_URL,
         model_input_size=POSE_INPUT_SIZE,
         backend="onnxruntime",
-        device="cpu",
+        device=POSE_DEVICE,
     )
     people_per_frame = []
     for frame, boxes in zip(frames, boxes_per_frame):

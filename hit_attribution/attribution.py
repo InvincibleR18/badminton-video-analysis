@@ -59,9 +59,35 @@ from .hit_classifier import CLASS_NAMES, FAR_HIT, NEAR_HIT, NO_HIT
 # the case that can be checked by eye.
 #
 # The cost is real: searching a band for the best-looking frame finds one even where
-# nothing happened, so false hits at quiet frames roughly double. That only bites
-# where something asks about a frame with no hit in it, which for now is the landing
-# at the end of a rally, and the trajectory can rule that out without the model.
+# nothing happened, so false hits at quiet frames roughly double. The obvious remedy
+# is to refuse to name anyone unless the pooled winner clears a bar, and the whole
+# curve of that was measured:
+#
+#     anchor, width, bar     right    wrong   nothing   invented
+#     fixed +4, +-1, none    78.5%     9.9%     11.6%     18.5%
+#     player,   +-2, none    83.1%    10.9%      6.0%     37.7%
+#     player,   +-2, 0.5     82.1%     9.9%      7.9%     37.1%
+#     player,   +-2, 0.7     78.5%     8.3%     13.2%     23.2%
+#     player,   +-2, 0.8     72.5%     6.3%     21.2%     16.2%
+#     player,   +-2, 0.9     68.5%     5.0%     26.5%      9.9%
+#     player,   +-3, 0.9     51.0%     2.3%     46.7%      6.3%
+#
+# No bar, deliberately. A bar buys accuracy only by refusing to answer: at 0.8 the
+# share of answers that are correct rises from 88% to 92%, and the share of hits
+# answered at all falls from 94% to 79%. That is a bad trade here, because the hit
+# this pipeline exists to attribute is the last one of a rally, there is exactly one
+# of it, and "no opinion" on that hit is no answer to who won.
+#
+# It also does not buy what it looks like it buys. The invented hits are mostly
+# confident ones - a bar at 0.5 removes almost none of them - so what a bar actually
+# discards is quiet real hits. The false ones only arrive where something asks about
+# a frame with no hit in it, which for now is the landing, and there the trajectory
+# tells hit from landing directly: at a hit the shuttle's motion reverses, at a
+# landing it dies. That is a sharper instrument than a confidence threshold and it
+# costs no recall.
+#
+# Worth revisiting if the deciding hit of a rally turns out to be an uncertain one
+# more often than the average hit is.
 ATTRIBUTION_SEARCH_BAND = (-1, 9)
 ATTRIBUTION_RADIUS_FRAMES = 2
 
