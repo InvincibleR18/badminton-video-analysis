@@ -145,7 +145,11 @@ def choose_clips(dataset: str, wanted: dict[str, int], seed: int) -> list[str]:
             if not clips:
                 raise FileNotFoundError(f"no clips under {folder}video/")
             chosen.append(rng.choice(clips))
-    return chosen
+    # Alphabetical by the folder each clip writes to, so which clips are finished at
+    # any moment is predictable and someone can start watching the early ones while
+    # the rest are still running (GUIDELINES, working practices 11). The sampling
+    # above is what picks them; this only decides the order they are worked through.
+    return sorted(chosen, key=clip_label)
 
 
 def clip_label(video_path: str) -> str:
@@ -503,6 +507,14 @@ def write_hits_csv(path: str, events, candidates, track) -> None:
                           round(c.confidence, 4), int(c.selected)])
 
 
+def write_summary(path: str, rows: list[dict]) -> None:
+    """The table across clips, rewritten after each one finishes."""
+    with open(path, "w", newline="") as f:
+        out = csv.DictWriter(f, fieldnames=list(rows[0]))
+        out.writeheader()
+        out.writerows(rows)
+
+
 def process_clip(video_path: str) -> dict:
     """Every stage for one clip. Never raises: a failure becomes a row.
 
@@ -605,9 +617,12 @@ def main():
 
     rows = []
     for i, path in enumerate(clips, 1):
-        print(f"\n[{i}/{len(clips)}] {clip_label(path)}")
+        print(f"\n[{i}/{len(clips)}] {clip_label(path)}", flush=True)
         row = process_clip(path)
         rows.append(row)
+        # Written after every clip rather than at the end, so a run that is still
+        # going can still be read, and one that dies half way keeps what it had.
+        write_summary(f"{OUT_ROOT}/summary.csv", rows)
         print(f"    court {row['court_ok'] or 'FAILED'} score={row['court_score']}  "
               f"shuttle conf={row['shuttle_median_conf']}  "
               f"pose near/far seen={row['pose_near_seen']}/{row['pose_far_seen']} "
@@ -615,14 +630,9 @@ def main():
               f"serve={row['serve_frame']}  events={row['n_events']}  "
               f"near/far/nohit={row['attr_near']}/{row['attr_far']}/"
               f"{row['attr_nohit']} breaks={row['attr_breaks']}  "
-              f"{row['error']}")
+              f"{row['error']}", flush=True)
 
-    summary = f"{OUT_ROOT}/summary.csv"
-    with open(summary, "w", newline="") as f:
-        out = csv.DictWriter(f, fieldnames=list(rows[0]))
-        out.writeheader()
-        out.writerows(rows)
-    print(f"\nsaved {summary}")
+    print(f"\nsaved {OUT_ROOT}/summary.csv")
 
     failed = [r["clip"] for r in rows if r["court_ok"] != 1]
     print(f"court found on {len(rows) - len(failed)}/{len(rows)} clips"

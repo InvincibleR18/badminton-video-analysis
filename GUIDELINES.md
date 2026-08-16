@@ -36,6 +36,16 @@ nothing here should need changing as the code grows.
     does, what it would cost to build, and what would make it fail *here*. A name,
     a citation, or a summary of what you read is not a description, and a reader
     cannot decide from it.
+11. **A long run must produce reviewable output as it goes, not at the end.** Process
+    clips one at a time in alphabetical order so which ones are finished is
+    predictable, write each clip's output before starting the next, and report
+    progress at least every third clip. A batch that goes quiet for an hour and then
+    delivers everything at once cannot be checked until it is too late to redirect
+    it, and buffered output that never reaches the terminal is the same failure
+    wearing a different hat.
+12. **Regenerate the reference clip and show it before starting a batch.** It runs
+    off cached intermediates in seconds, so there is no reason for the first look at
+    a change to arrive an hour after the change was made.
 
 ## Code guidelines
 
