@@ -35,6 +35,14 @@ always fills something in). It is the precision of the joints that the model is
 sensitive to.
 """
 
+from .attribution import (
+    ATTRIBUTION_PEAK_OFFSET_FRAMES,
+    ATTRIBUTION_RADIUS_FRAMES,
+    HitAttribution,
+    alternation_breaks,
+    attribute_hit_events,
+)
+from .drawing import VERDICT_FRAMES, verdict_labels, verdict_text
 from .features import (
     N_FEATURES,
     WINDOW_LEN,
@@ -55,6 +63,14 @@ from .hit_classifier import (
 )
 
 __all__ = [
+    "ATTRIBUTION_PEAK_OFFSET_FRAMES",
+    "ATTRIBUTION_RADIUS_FRAMES",
+    "HitAttribution",
+    "alternation_breaks",
+    "attribute_hit_events",
+    "VERDICT_FRAMES",
+    "verdict_labels",
+    "verdict_text",
     "N_FEATURES",
     "WINDOW_LEN",
     "WINDOW_OFFSET",

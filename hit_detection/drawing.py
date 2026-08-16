@@ -26,7 +26,8 @@ YELLOW = (0, 255, 255)
 
 
 def review_frame(frame, peak: ShuttlePeak, label: str | None,
-                 court: Court | None = None, players: PlayerPoses | None = None):
+                 court: Court | None = None, players: PlayerPoses | None = None,
+                 label_colour: tuple = YELLOW):
     """One video frame with the court under it, the players on it, and the shuttle
     marked.
 
@@ -52,7 +53,7 @@ def review_frame(frame, peak: ShuttlePeak, label: str | None,
                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, RED, 2)
     if label is not None:
         cv2.putText(panel, label, (x + 20, y + 30),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, YELLOW, 2)
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, label_colour, 2)
     cv2.putText(panel, f"frame {peak.frame}", (12, 28),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, YELLOW, 2)
     return panel

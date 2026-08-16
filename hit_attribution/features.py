@@ -40,12 +40,32 @@ WINDOW_OFFSET = WINDOW_LEN - 1
 
 N_FEATURES = 2 + 2 * N_JOINTS * 2   # shuttle xy, then two players' xy joints
 
+# Below this the shuttle is reported as not detected rather than as a position.
+#
+# Our detector returns a position for every frame whether or not it found anything,
+# and when it found nothing that position is the brightest patch of an empty picture,
+# jumping hundreds of pixels between frames. Passing those through as real positions
+# is worse than saying nothing, because the model was taught that (0,0) means "not
+# detected" and has no code for "here is a number, ignore it".
+#
+# 0.5 is the threshold the rest of the project already uses for whether a frame is
+# tracked, so this does not introduce a second definition.
+#
+# Zeroing here is not a loss at the moment that matters, even though that is exactly
+# where our detector is least sure: in kwyoke's own training features the shuttle is
+# missing on 22.7% of hit frames against 18.5% overall, so a gap at impact is normal
+# in the data the model learned from. On the reference rally this zeroes 49% of
+# frames against their 18.5%, which is a real difference in detector quality and is
+# worth knowing, but it is a difference in degree rather than in kind.
+MIN_SHUTTLE_CONFIDENCE = 0.5
+
 
 def build_feature_frames(
     track: list[ShuttlePeak],
     players: list[PlayerPoses],
     frame_width: int,
     frame_height: int,
+    min_shuttle_confidence: float = MIN_SHUTTLE_CONFIDENCE,
 ) -> np.ndarray:
     """One row of seventy numbers per frame, in the model's order and units.
 
@@ -63,12 +83,7 @@ def build_feature_frames(
 
     for i, (peak, entry) in enumerate(zip(track, players)):
         row = features[i]
-        # The shuttle detector reports a position for every frame, including frames
-        # where it found nothing and is describing the brightest patch of an empty
-        # picture. Those are exactly the frames the model expects to be told about,
-        # so a confidence of zero is passed on as "not detected" rather than as a
-        # position it would take at face value.
-        if peak.confidence > 0:
+        if peak.confidence >= min_shuttle_confidence:
             row[0:2] = np.array([peak.x, peak.y]) / scale
 
         for offset, person in ((2, entry.near), (2 + N_JOINTS * 2, entry.far)):

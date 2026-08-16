@@ -21,6 +21,8 @@ WHAT IT WRITES, per clip, under out/<clip>/:
                               the only way to see whether near and far ever swap
     hit_detection/            every candidate frame with the numbers behind it,
                               and which ones became events
+    hit_attribution/          who the model says hit each one, and its raw
+                              per-window output for the whole clip
 
 and out/summary.csv across all clips. Read that first: ten folders of pictures are
 not scannable, one table is.
@@ -55,6 +57,16 @@ from court_detection import (
     merge_collinear_segments,
     select_court_boundary,
     zoom_court_corners,
+)
+from hit_attribution import (
+    alternation_breaks,
+    attribute_hit_events,
+    build_feature_frames,
+    load_hit_classifier,
+    predict_hit_classes,
+    verdict_labels,
+    window_features,
+    window_frame_numbers,
 )
 from hit_detection import find_events, hit_labels, review_frame
 from player_pose import (
@@ -339,7 +351,61 @@ def run_hits(track, fps: float, width: int, height: int, out_dir: str, row: dict
     return events
 
 
-def write_review_video(frames, track, events, court, players, fps: float,
+def run_attribution(track, players, events, width, height, out_dir, row):
+    """Ask the model who hit the shuttle at each hit we already found.
+
+    Not cached: the classifier is fifteen thousand parameters and the whole clip goes
+    through it in about a second, so there is nothing to save and a stale file would
+    be worse than useless.
+
+    Returns the verdicts, or None if there is nothing to attribute - a clip with no
+    poses cannot be asked this question at all.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+
+    features = build_feature_frames(track, players, width, height)
+    windows = window_features(features)
+    claim_frames = window_frame_numbers(len(features))
+    probs = predict_hit_classes(load_hit_classifier(), windows)
+
+    verdicts = attribute_hit_events(probs, claim_frames, [e.frame for e in events])
+    breaks = alternation_breaks(verdicts)
+
+    with open(f"{out_dir}/attribution.csv", "w", newline="") as f:
+        out = csv.writer(f)
+        out.writerow(["frame", "label", "p_nohit", "p_near", "p_far", "margin",
+                      "n_windows"])
+        for v in verdicts:
+            out.writerow([v.frame, v.label, round(v.prob_nohit, 4),
+                          round(v.prob_near, 4), round(v.prob_far, 4),
+                          round(v.margin, 4), v.n_windows])
+
+    # The model is a hit detector as well as an attributor, so what it says away from
+    # our events is worth keeping: where it fires and we found nothing is where the
+    # two disagree, and that is the interesting place to look.
+    np.save(f"{out_dir}/window_probs.npy", probs)
+
+    called = [f"{v.frame}:{v.label}" for v in verdicts]
+    with open(f"{out_dir}/summary.txt", "w") as f:
+        f.write(f"{len(verdicts)} events attributed\n")
+        f.write(f"  {' '.join(called)}\n")
+        f.write(f"near {sum(v.label == 'near' for v in verdicts)}, "
+                f"far {sum(v.label == 'far' for v in verdicts)}, "
+                f"nohit {sum(v.label == 'nohit' for v in verdicts)}\n")
+        # Players take turns, so a repeat means a wrong call or a missed hit.
+        f.write(f"alternation breaks at frames: {breaks}\n")
+        f.write(f"lowest margins: "
+                f"{sorted((round(v.margin, 3), v.frame) for v in verdicts)[:3]}\n")
+
+    row["attr_near"] = sum(v.label == "near" for v in verdicts)
+    row["attr_far"] = sum(v.label == "far" for v in verdicts)
+    row["attr_nohit"] = sum(v.label == "nohit" for v in verdicts)
+    row["attr_breaks"] = len(breaks)
+    row["attr_min_margin"] = round(min((v.margin for v in verdicts), default=0), 3)
+    return verdicts
+
+
+def write_review_video(frames, track, events, court, players, verdicts, fps: float,
                        path: str) -> None:
     """The one video that shows everything the pipeline currently knows.
 
@@ -348,13 +414,21 @@ def write_review_video(frames, track, events, court, players, fps: float,
     one stage falling over should cost its own output and nothing else.
     """
     height, width = frames[0].shape[:2]
-    labels = hit_labels(events)
+    # The verdict replaces the plain hit caption where there is one, because the
+    # question being checked is whether this hit went to the right player, and that
+    # reads best as a single line of text next to the shuttle.
+    plain = hit_labels(events)
+    verdict = verdict_labels(verdicts) if verdicts else {}
     by_frame = {p.frame: p for p in players} if players else {}
     writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps,
                              (width, height))
     for frame, peak in zip(frames, track):
-        writer.write(review_frame(frame, peak, labels.get(peak.frame), court,
-                                  by_frame.get(peak.frame)))
+        if peak.frame in verdict:
+            text, colour = verdict[peak.frame]
+        else:
+            text, colour = plain.get(peak.frame), (0, 255, 255)
+        writer.write(review_frame(frame, peak, text, court,
+                                  by_frame.get(peak.frame), colour))
     writer.release()
 
 
@@ -416,7 +490,9 @@ def process_clip(video_path: str) -> dict:
         "court_score": "", "court_runner_up": "", "shuttle_median_conf": "",
         "shuttle_tracked_frac": "", "pose_near_seen": "", "pose_far_seen": "",
         "pose_far_conf": "", "pose_on_court_median": "", "serve_frame": "",
-        "n_events": "", "event_frames": "", "smallest_gap": "", "error": "",
+        "n_events": "", "event_frames": "", "smallest_gap": "", "attr_near": "",
+        "attr_far": "", "attr_nohit": "", "attr_breaks": "", "attr_min_margin": "",
+        "error": "",
     }
     out_dir = f"{OUT_ROOT}/{row['clip']}"
 
@@ -458,11 +534,26 @@ def process_clip(video_path: str) -> dict:
     try:
         events = run_hits(track, fps, width, height,
                           f"{out_dir}/hit_detection", row)
-        write_review_video(frames, track, events, court, players, fps,
-                           f"{out_dir}/review.mp4")
     except Exception:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
             f"hits: {traceback.format_exc(limit=1).strip()}"
+        return row
+
+    verdicts = None
+    if players is not None:
+        try:
+            verdicts = run_attribution(track, players, events, width, height,
+                                       f"{out_dir}/hit_attribution", row)
+        except Exception:
+            row["error"] = (row["error"] + " | " if row["error"] else "") + \
+                f"attribution: {traceback.format_exc(limit=1).strip()}"
+
+    try:
+        write_review_video(frames, track, events, court, players, verdicts, fps,
+                           f"{out_dir}/review.mp4")
+    except Exception:
+        row["error"] = (row["error"] + " | " if row["error"] else "") + \
+            f"review: {traceback.format_exc(limit=1).strip()}"
     return row
 
 
@@ -485,6 +576,8 @@ def main():
               f"pose near/far seen={row['pose_near_seen']}/{row['pose_far_seen']} "
               f"far conf={row['pose_far_conf']}  "
               f"serve={row['serve_frame']}  events={row['n_events']}  "
+              f"near/far/nohit={row['attr_near']}/{row['attr_far']}/"
+              f"{row['attr_nohit']} breaks={row['attr_breaks']}  "
               f"{row['error']}")
 
     summary = f"{OUT_ROOT}/summary.csv"
