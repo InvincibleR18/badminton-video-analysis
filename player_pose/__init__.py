@@ -45,6 +45,7 @@ from .near_and_far import (
     carry_forward_missing,
     is_on_court,
     keep_boxes_on_court,
+    metres_outside_court,
     pose_ground_point,
     to_court_metres,
 )
@@ -71,6 +72,7 @@ __all__ = [
     "carry_forward_missing",
     "is_on_court",
     "keep_boxes_on_court",
+    "metres_outside_court",
     "pose_ground_point",
     "to_court_metres",
     "SKELETON",

@@ -155,15 +155,40 @@ def keep_boxes_on_court(
     return boxes[is_on_court(metres, side_margin_m, end_margin_m)]
 
 
+def metres_outside_court(person: PersonPose, court: Court) -> float:
+    """How far beyond the painted lines this person is standing, in metres.
+
+    Zero for anyone inside the court. This is what separates a player from an
+    official, and it does so on the one thing that is actually different about them:
+    the players are on the court and everybody else is beside it.
+    """
+    point = pose_ground_point(person) or box_ground_point(np.array(person.box))
+    x, y = to_court_metres(np.array([point]), court)[0]
+    if np.isnan(x) or np.isnan(y):
+        return float("inf")
+    return float(np.hypot(max(0.0, -x, x - COURT_WIDTH_M),
+                          max(0.0, -y, y - COURT_LENGTH_M)))
+
+
 def assign_near_far(
     people: list[PersonPose], court: Court
 ) -> tuple[PersonPose | None, PersonPose | None]:
     """Of the people handed in, which is the near player and which the far one.
 
-    The two most confident are taken to be the players, then ordered by how far up
-    the court their feet map to. That ranking is only safe because keep_boxes_on_court
-    has already reduced the field to people standing on the court - among ten people
-    including the crowd it would be close to arbitrary.
+    The two candidates standing furthest inside the court are taken to be the
+    players, with joint confidence only breaking ties among people equally inside.
+    They are then ordered by how far up the court their feet map to.
+
+    Confidence alone was the rule here and it was wrong. On professional_match2 frame
+    115 three people passed the court filter: the near player at 0.84, the umpire at
+    0.61, and the real far player at 0.32 - small, distant and moving. Taking the two
+    most confident handed the far player's place to the umpire for the rest of the
+    clip. A seated official under good light will out-score a player in motion as
+    often as not, so confidence was never measuring the thing that distinguishes them.
+
+    Where they stand does measure it. In that frame both players were inside the
+    painted lines and the umpire was 1.27m outside the sideline, which is the whole
+    difference between them and does not depend on how well either was lit.
 
     When only one person is present there is nobody to compare against, so the
     halfway line has to be used instead, and its weakness applies: a player who is
@@ -172,7 +197,9 @@ def assign_near_far(
     if not people:
         return None, None
 
-    ranked = sorted(people, key=lambda p: p.mean_joint_score, reverse=True)[:2]
+    ranked = sorted(
+        people, key=lambda p: (metres_outside_court(p, court), -p.mean_joint_score)
+    )[:2]
 
     def depth(person: PersonPose) -> float:
         """How far up the court, in metres. Larger means nearer the camera."""
