@@ -12,3 +12,6 @@ out/
 
 # Model weights - large binaries, downloaded not authored
 weights/
+
+# Trial camera footage - large binaries, regenerable by re-recording
+test_arducam/clips/
