@@ -30,6 +30,12 @@ RED = (0, 0, 255)
 YELLOW = (0, 255, 255)
 CHIP = (0, 0, 0)
 
+# The landing. Orange because every other colour on this picture is already spoken for:
+# the shuttle's own circle is red, the hit captions yellow, the court magenta, and the
+# two players green and azure. A colour nothing else uses is what makes the one frame
+# that ends the rally findable by scrubbing rather than by reading.
+ORANGE = (0, 140, 255)
+
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
@@ -43,7 +49,8 @@ def draw_caption(image, text: str, origin: tuple[int, int], colour: tuple,
 
 
 def review_frame(frame, peak: ShuttlePeak, lines: list[tuple[str, tuple]] | None = None,
-                 court: Court | None = None, players: PlayerPoses | None = None):
+                 court: Court | None = None, players: PlayerPoses | None = None,
+                 landing: bool = False):
     """One video frame with the court under it, the players on it, the shuttle marked
     and any captions stacked beside it.
 
@@ -51,16 +58,21 @@ def review_frame(frame, peak: ShuttlePeak, lines: list[tuple[str, tuple]] | None
     across and a shrunken frame cannot be used to check a call by eye.
 
     Drawn in that order deliberately: the court is scenery and goes at the bottom,
-    the players are drawn over it, and the shuttle and its captions go on top so they
+    the players are drawn over it, and the shuttle and the captions go on top so they
     are never hidden behind a skeleton - the shuttle is the smallest thing here and
     the one a call is checked against.
 
-    lines is a list of (text, colour) drawn one under another, so that a frame can
-    carry both what found the hit and who the model says hit it. Both are kept
-    because they answer different questions and disagree in interesting ways.
+    lines is a list of (text, colour) drawn one under another in the top-left corner,
+    so that a frame can carry both what found the hit and who the model says hit it.
+    Both are kept because they answer different questions and disagree in interesting
+    ways. Only the confidence stays beside the shuttle, because it is about that
+    position and is one short number rather than a stack.
 
     court and players are optional because a clip that lost either still needs this
     picture, and that is exactly the clip worth watching.
+
+    landing marks the frame the shuttle reached the floor, which the caller holds true
+    for a few frames so a one-frame colour change is not scrubbed past.
     """
     panel = frame.copy()
     if court is not None:
@@ -68,14 +80,22 @@ def review_frame(frame, peak: ShuttlePeak, lines: list[tuple[str, tuple]] | None
     if players is not None:
         draw_players(panel, players)
 
+    # The landing recolours the shuttle's own marker rather than adding another line of
+    # text beside it. The question it answers is "where did the rally end", and that is
+    # answered by looking at the circle, not by reading next to it.
+    colour, radius, thickness = (ORANGE, 18, 3) if landing else (RED, 14, 2)
     x, y = int(round(peak.x)), int(round(peak.y))
-    cv2.circle(panel, (x, y), 14, RED, 2)
-    draw_caption(panel, f"{peak.confidence:.2f}", (x + 20, y + 5), RED, 0.6)
+    cv2.circle(panel, (x, y), radius, colour, thickness)
+    draw_caption(panel, f"{peak.confidence:.2f}", (x + 20, y + 5), colour, 0.6)
 
-    for i, (text, colour) in enumerate(lines or []):
-        draw_caption(panel, text, (x + 20, y + 34 + i * 30), colour)
-
+    # The captions go in the top-left corner rather than beside the shuttle. Next to it
+    # they moved every frame, so reading them meant chasing them around the picture, and
+    # four stacked lines sat directly over the play at the one moment worth watching -
+    # the impact, which happens where the shuttle is. In a fixed corner they are in the
+    # same place in every frame, and the shuttle's own marker is left uncovered.
     draw_caption(panel, f"frame {peak.frame}", (12, 28), YELLOW)
+    for i, (text, colour) in enumerate(lines or []):
+        draw_caption(panel, text, (12, 28 + (i + 1) * 30), colour)
     return panel
 
 

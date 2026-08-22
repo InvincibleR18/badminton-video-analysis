@@ -7,11 +7,10 @@ behind a switch: while the pipeline is still being built, the intermediate outpu
 is the point, and a diagnostic you have to remember to turn on is one you look at
 after the run that needed it.
 
-WHAT IT WRITES, per clip, under out/<clip>/:
+WHAT IT WRITES. The review videos go together in out/Review Videos/, one per clip and
+named after it, because they are watched in a sitting rather than looked up one at a
+time. Everything else is per clip, under out/<clip>/:
 
-    review.mp4                the one video: court, players, shuttle, confidence,
-                              hits. Sits at the top rather than inside hit_detection
-                              because it is the answer, not a stage's working
     background/               the empty court, and the 40 frames it is a median of
     court_detection/          line mask, raw segments, merged lines, and the model
                               drawn over the paint
@@ -69,7 +68,14 @@ from hit_attribution import (
     window_features,
     window_frame_numbers,
 )
-from hit_detection import HIT_LABEL_FRAMES, YELLOW, find_events, review_frame
+from hit_detection import (
+    HIT_LABEL_FRAMES,
+    ORANGE,
+    YELLOW,
+    find_events,
+    find_landing,
+    review_frame,
+)
 from player_pose import (
     PlayerPoses,
     assign_near_far,
@@ -95,6 +101,7 @@ from utils import (
 
 DATASET = "dataset/TrackNetV2_dataset"
 OUT_ROOT = "out"
+REVIEW_ROOT = f"{OUT_ROOT}/Review Videos"
 WEIGHTS_PATH = "weights/ckpts/TrackNet_best.pt"
 
 # The one rally every threshold in this project was measured against. Written down
@@ -109,7 +116,22 @@ REFERENCE_CLIP = f"{DATASET}/Professional/match1/video/1_01_00.mp4"
 # changing a threshold, since that is the rally the thresholds came from and it
 # runs in seconds off the cache; then set it back to None to find out whether the
 # change survives contact with other footage.
-CLIPS: list[str] | None = None
+#
+# Written out rather than sampled, because these seven are now the footage the
+# project's findings are attached to - thresholds are quoted against frame numbers
+# inside them, so a sample that quietly returned different clips would strand every
+# one of those references. They are exactly what the sampler below chose before the
+# amateur footage was dropped; see MATCHES_PER_CATEGORY for why dropping a category
+# could not be done by editing that dict alone.
+CLIPS: list[str] | None = [
+    f"{DATASET}/Professional/match18/video/3_16_17.mp4",
+    f"{DATASET}/Professional/match20/video/2_07_08.mp4",
+    f"{DATASET}/Professional/match23/video/1_11_08.mp4",
+    f"{DATASET}/Professional/match2/video/1_06_08.mp4",
+    f"{DATASET}/Test/match1/video/1_07_04.mp4",
+    f"{DATASET}/Test/match2/video/1_19_15.mp4",
+    f"{DATASET}/Test/match3/video/1_08_09.mp4",
+]
 
 # One window predicted per this many frames. 1 slides one frame at a time, so every
 # frame is predicted 8 times and averaged; 8 predicts each frame once and is 8x
@@ -122,10 +144,17 @@ WINDOW_STEP = 1
 #
 # Not uniformly at random across all 29 folders: Professional holds 23 of them, so
 # uniform sampling would give about eight Professional clips and quite possibly no
-# Amateur at all. The amateur and test footage is the part most likely to defeat
-# court detection, which is the thing worth finding out. Amateur and Test have
-# exactly three folders each, so all of them are taken.
-MATCHES_PER_CATEGORY = {"Amateur": 3, "Test": 3, "Professional": 4}
+# Test at all. The test footage is the part most likely to defeat court detection,
+# which is the thing worth finding out. Test has exactly three folders, so all of
+# them are taken.
+#
+# Amateur was dropped from here. Note what that cost, because the same trap is
+# waiting for the next edit: choose_clips draws every category from one seeded
+# stream, in this dict's order, so removing a category changes what every *later*
+# category draws. Dropping Amateur did not leave the seven Test and Professional
+# clips alone - it replaced all seven. That is why CLIPS above is now written out
+# instead. Editing this dict silently rechooses clips; expect to re-run everything.
+MATCHES_PER_CATEGORY = {"Test": 3, "Professional": 4}
 
 # Fixed so the same clips come back on a re-run and results are comparable.
 SEED = 0
@@ -150,6 +179,19 @@ def choose_clips(dataset: str, wanted: dict[str, int], seed: int) -> list[str]:
     # the rest are still running (GUIDELINES, working practices 11). The sampling
     # above is what picks them; this only decides the order they are worked through.
     return sorted(chosen, key=clip_label)
+
+
+def review_video_path(clip: str) -> str:
+    """Where a clip's review video goes: all of them in one folder, named after the clip.
+
+    Together rather than one inside each clip's folder, because these are watched in a
+    sitting, one after another, and a folder each turns that into eight trips through
+    eight identically named files. Named after the clip folder so the name says which
+    clip it is without opening it, and so the order they sort in is the order the batch
+    ran in.
+    """
+    os.makedirs(REVIEW_ROOT, exist_ok=True)
+    return f"{REVIEW_ROOT}/{clip}.mp4"
 
 
 def clip_label(video_path: str) -> str:
@@ -324,11 +366,13 @@ def run_poses(frames, court, fps: float, out_dir: str, row: dict):
 
 
 def run_hits(track, fps: float, width: int, height: int, out_dir: str, row: dict):
-    """Find the hits and record why each candidate frame passed or failed."""
+    """Find the hits, say which one was the landing, and record why each candidate
+    frame passed or failed."""
     os.makedirs(out_dir, exist_ok=True)
 
     events, candidates = find_events(track, fps, width, height)
-    write_hits_csv(f"{out_dir}/hits.csv", events, candidates, track)
+    landing = find_landing(events)
+    write_hits_csv(f"{out_dir}/hits.csv", events, candidates, track, landing)
 
     at = [e.frame for e in events]
     gaps = [b - a for a, b in zip(at, at[1:])]
@@ -341,12 +385,22 @@ def run_hits(track, fps: float, width: int, height: int, out_dir: str, row: dict
         f.write(f"gaps between events: {gaps}\n")
         f.write(f"{sum(1 for c in candidates if not c.selected)} candidates "
                 f"suppressed as neighbours of a stronger frame\n")
+        # The confidence goes beside the frame because the landing is the one event
+        # nothing downstream can cross-check: it is the last thing in the clip, so
+        # there is no following hit to disagree with it.
+        if landing is None:
+            f.write("landing: not found, no events\n")
+        else:
+            f.write(f"landing: frame {landing.frame}, found by {landing.caught_by}, "
+                    f"shuttle confidence {track[landing.frame].confidence:.2f}\n")
 
     row["serve_frame"] = serve if serve is not None else ""
     row["n_events"] = len(events)
     row["event_frames"] = " ".join(str(f) for f in at)
     row["smallest_gap"] = min(gaps) if gaps else ""
-    return events
+    row["landing_frame"] = landing.frame if landing else ""
+    row["landing_conf"] = (round(track[landing.frame].confidence, 3) if landing else "")
+    return events, landing
 
 
 def run_attribution(track, players, events, width, height, out_dir, row):
@@ -422,18 +476,20 @@ def run_attribution(track, players, events, width, height, out_dir, row):
     return verdicts, model_hits
 
 
-def write_review_video(frames, track, events, court, players, verdicts, model_hits,
-                       fps: float, path: str) -> None:
+def write_review_video(frames, track, events, landing, court, players, verdicts,
+                       model_hits, fps: float, path: str) -> None:
     """The one video that shows everything the pipeline currently knows.
 
     players may be None when the pose stage failed, in which case this is the video
     it always was. Every other stage is guarded the same way, for the same reason:
-    one stage falling over should cost its own output and nothing else.
+    one stage falling over should cost its own output and nothing else. landing is None
+    on a clip where no hit was found at all.
     """
     height, width = frames[0].shape[:2]
 
-    # Three lines, answering three different questions at the same frame:
+    # Up to four lines, answering different questions at the same frame:
     #
+    #   LANDING       this hit was the shuttle reaching the floor, so the rally ended
     #   HIT <rule>    the shuttle's motion found a hit here, and which check noticed
     #   at hit:       what the model says about THAT hit, asked because we asked
     #   model:        what the model claims here entirely on its own
@@ -450,6 +506,14 @@ def write_review_video(frames, track, events, court, players, verdicts, model_hi
             lines.setdefault(event.frame + offset, []).append(
                 (f"HIT {event.caught_by}", YELLOW)
             )
+    # The landing keeps its HIT line as well as gaining this one. It is a hit - by the
+    # floor - and dropping that would make the video disagree with hits.csv, where it is
+    # still one of the candidate rows.
+    landing_frames = set()
+    if landing is not None:
+        landing_frames = set(range(landing.frame, landing.frame + HIT_LABEL_FRAMES))
+        for frame in landing_frames:
+            lines.setdefault(frame, []).insert(0, ("LANDING", ORANGE))
     for frame, entry in verdict_labels(verdicts or [], prefix="at hit: ").items():
         lines.setdefault(frame, []).append(entry)
     for frame, entry in verdict_labels(model_hits or [], prefix="model: ",
@@ -461,7 +525,8 @@ def write_review_video(frames, track, events, court, players, verdicts, model_hi
                              (width, height))
     for frame, peak in zip(frames, track):
         writer.write(review_frame(frame, peak, lines.get(peak.frame), court,
-                                  by_frame.get(peak.frame)))
+                                  by_frame.get(peak.frame),
+                                  landing=peak.frame in landing_frames))
     writer.release()
 
 
@@ -483,28 +548,36 @@ def write_merged_lines_csv(path: str, merged) -> None:
             ])
 
 
-def write_hits_csv(path: str, events, candidates, track) -> None:
+def write_hits_csv(path: str, events, candidates, track, landing=None) -> None:
     """Every frame that got past the gates, and what became of it.
 
     The events are listed too, including a serve the velocity rule never saw, so
     the file explains the video on its own. A missed hit is diagnosed from the rows
     that did not make it, which is why the rejected candidates are here.
+
+    The landing is a column rather than a file of its own. It is one of these rows -
+    the last event - and pulling it out would leave the reader comparing two files to
+    answer what its neighbours looked like, which is the question actually asked when
+    a landing looks wrong.
     """
     found_by = {e.frame: e.found_by for e in events}
+    at_landing = landing.frame if landing is not None else None
     with open(path, "w", newline="") as f:
         out = csv.writer(f)
         out.writerow(["frame", "found_by", "caught_by", "turn_deg", "speed_change",
                       "change_px", "speed_before", "speed_after", "confidence",
-                      "selected"])
+                      "selected", "landing"])
         for event in (e for e in events if e.found_by == "first_flight"):
             out.writerow([event.frame, event.found_by, event.caught_by, "", "", "",
-                          "", "", round(track[event.frame].confidence, 4), 1])
+                          "", "", round(track[event.frame].confidence, 4), 1,
+                          int(event.frame == at_landing)])
         for c in sorted(candidates, key=lambda c: c.frame):
             out.writerow([c.frame, found_by.get(c.frame, "") if c.selected else "",
                           c.caught_by, round(c.turn_degrees, 1),
                           round(c.speed_change, 3), round(c.change_px, 1),
                           round(c.speed_before, 1), round(c.speed_after, 1),
-                          round(c.confidence, 4), int(c.selected)])
+                          round(c.confidence, 4), int(c.selected),
+                          int(c.selected and c.frame == at_landing)])
 
 
 def write_summary(path: str, rows: list[dict]) -> None:
@@ -531,7 +604,8 @@ def process_clip(video_path: str) -> dict:
         "court_score": "", "court_runner_up": "", "shuttle_median_conf": "",
         "shuttle_tracked_frac": "", "pose_near_seen": "", "pose_far_seen": "",
         "pose_far_conf": "", "pose_on_court_median": "", "serve_frame": "",
-        "n_events": "", "event_frames": "", "smallest_gap": "", "attr_near": "",
+        "n_events": "", "event_frames": "", "smallest_gap": "",
+        "landing_frame": "", "landing_conf": "", "attr_near": "",
         "attr_far": "", "attr_nohit": "", "attr_breaks": "", "attr_min_margin": "",
         "model_hits": "", "model_hits_unmatched": "", "error": "",
     }
@@ -580,8 +654,8 @@ def process_clip(video_path: str) -> dict:
                 f"poses: {traceback.format_exc(limit=1).strip()}"
 
     try:
-        events = run_hits(track, fps, width, height,
-                          f"{out_dir}/hit_detection", row)
+        events, landing = run_hits(track, fps, width, height,
+                                   f"{out_dir}/hit_detection", row)
     except Exception:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
             f"hits: {traceback.format_exc(limit=1).strip()}"
@@ -598,8 +672,8 @@ def process_clip(video_path: str) -> dict:
                 f"attribution: {traceback.format_exc(limit=1).strip()}"
 
     try:
-        write_review_video(frames, track, events, court, players, verdicts,
-                           model_hits, fps, f"{out_dir}/review.mp4")
+        write_review_video(frames, track, events, landing, court, players, verdicts,
+                           model_hits, fps, review_video_path(row["clip"]))
     except Exception:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
             f"review: {traceback.format_exc(limit=1).strip()}"
@@ -628,6 +702,7 @@ def main():
               f"pose near/far seen={row['pose_near_seen']}/{row['pose_far_seen']} "
               f"far conf={row['pose_far_conf']}  "
               f"serve={row['serve_frame']}  events={row['n_events']}  "
+              f"landing={row['landing_frame'] or 'none'}  "
               f"near/far/nohit={row['attr_near']}/{row['attr_far']}/"
               f"{row['attr_nohit']} breaks={row['attr_breaks']}  "
               f"{row['error']}", flush=True)

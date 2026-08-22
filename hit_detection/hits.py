@@ -1,16 +1,20 @@
 """Find the frames where the shuttle was hit, from its path alone.
 
 A shuttle left alone follows a smooth path. Anything that bends it or changes its
-pace did so by touching it. Two separate things give a hit away, and a rally
-contains hits that only one of them can see, so both are checked and either is
+pace did so by touching it. Three separate things give a hit away, and a rally
+contains hits that only one of them can see, so all three are checked and any one is
 enough:
 
     the direction turned a lot   OR   the speed changed a lot
+                                 OR   the shuttle fell down the picture and rose again
 
 On one measured rally, five hits were caught by the direction alone - three of
 those changed speed by 2%, 8% and 0% - and one was caught by the speed alone: an
 overhead clear that met an already-falling shuttle, turning it only 52 degrees
-while halving its speed. Neither check is redundant.
+while halving its speed. Neither check is redundant. The third is explained under
+FALLING THEN RISING below, and catches events the first two are too blunt for: on
+test match 3 the shuttle lands at frame 204 having turned 98.5 degrees and changed
+speed by 43%, just under both thresholds.
 
 HOW DIRECTION AND SPEED ARE MEASURED. At frame i, over a window of `span` frames:
 
@@ -26,11 +30,43 @@ position on a grid (see ROUNDING below) and over a single frame the real movemen
 can be smaller than one grid step, leaving a direction that is mostly rounding.
 Widening it to 67ms removed about fifteen phantom direction flips from one rally.
 
-WHY BOTH CHECKS ARE FREE OF SCALE. An angle does not depend on how big things look,
-and a percentage change of speed cancels whatever the local pixels-per-metre is. The
-same stroke covers 12 pixels a frame at the far end of the court and 78 near the
-camera, so any threshold in pixels per frame would demand far more of the far stroke
-and miss it. Neither of these two does.
+WHY THE FIRST TWO CHECKS ARE FREE OF SCALE. An angle does not depend on how big
+things look, and a percentage change of speed cancels whatever the local
+pixels-per-metre is. The same stroke covers 12 pixels a frame at the far end of the
+court and 78 near the camera, so any threshold in pixels per frame would demand far
+more of the far stroke and miss it. Neither of these two does.
+
+FALLING THEN RISING. The two checks above ask how *much* the motion changed, and both
+need a large change before they can be trusted, because of the apex: at the top of a
+high arc the shuttle is briefly almost still in the picture, and a little rounding
+there reads as a large angle and a large percentage. The third check asks which *way*
+the motion changed instead, and the apex cannot imitate it.
+
+The camera stands above the court, so a point sits higher in the picture both when it
+rises off the floor and when it moves further away. In free flight the shuttle crosses
+the court at a steady rate, so the distance part of that moves one way only; and
+gravity bends its height one way only, up then down and never the reverse. Two terms,
+each turning at most once and only downward, can turn the shuttle's height in the
+picture at most once, and always the same way: the shuttle climbs the picture, then
+falls down it. That is the apex, and it is the only turn free flight can make.
+
+The opposite - falling down the picture, then climbing back up - cannot be produced by
+free flight, at any camera height or angle. Something pushed the shuttle up: the
+floor, a racket, the net cord, a body. Because no innocent explanation exists, this
+one needs no large change behind it, only enough vertical movement to be sure of the
+two directions.
+
+This is where the far court is lost without it. Everything there is small in the
+picture - on test match 3 the shuttle lands travelling 3.5 pixels a frame and leaves
+at 6.2 - so a hit shifts the velocity by less than the apex guard demands, and the
+guard is the one quantity here that is not free of scale.
+
+HOW FAR THIS REACHES. Two floors stop it, and a bounce gentler than either is still
+missed. It must fall and rise by 2.5 pixels a frame each way, which is what makes the
+two directions real rather than rounded; and the motion gate above still applies, so
+one side or the other must reach 5 pixels a frame overall. The test match 3 landing
+clears both with little to spare - 2.5 down, 5.0 up, 6.2 overall - so a slower bounce
+than that, or one even further from the camera, would still go unseen.
 
 ROUNDING. The detector always answers on a 512x288 grid whatever the video size, and
 that answer is scaled up, so its position error in video pixels is width/512 across
@@ -77,16 +113,35 @@ REFRACTORY_SECONDS = 0.25
 MOTION_GATE_QUANTA = 2.0
 
 # The velocity must also change by at least this many grid steps per frame in
-# absolute terms. Both checks below are relative, and a relative measure is only as
-# trustworthy as the numbers underneath it. At the top of a high arc the shuttle is
-# far away and briefly almost still in the picture, so a few pixels of rounding
-# there reads as a large angle and a large percentage. On the measured clip that
-# invented hits at frames 392, 417 and 446, whose velocity changed by 5.0 to 6.4
+# absolute terms. The first two checks below are relative, and a relative measure is
+# only as trustworthy as the numbers underneath it. At the top of a high arc the
+# shuttle is far away and briefly almost still in the picture, so a few pixels of
+# rounding there reads as a large angle and a large percentage. On the measured clip
+# that invented hits at frames 392, 417 and 446, whose velocity changed by 5.0 to 6.4
 # pixels per frame. The real events are clear of it: the landing changed by 12.7 and
 # every racket hit by 18.9 or more.
+#
+# This guard exists only to rule out the apex, so it is not applied to the third
+# check, which the apex cannot reach. That exemption is the whole reason the third
+# check earns its place: the guard is measured in pixels, and the far court has few.
 MIN_CHANGE_QUANTA = 4.0
 
-# The two checks. Either one on its own is enough to call a hit.
+# How far the shuttle must fall down the picture and then climb back up before that
+# counts, measured in grid steps over one window each way.
+#
+# Two steps, because of what the detector's rounding can do to a displacement. Each
+# reported position is off by up to half a step, so a displacement measured between
+# two of them is off by up to a whole one. Demanding two steps leaves at least one
+# that rounding cannot account for, on each side, which is what makes both directions
+# real rather than rounded. Measured at the test match 3 landing: two steps down, four
+# steps up.
+#
+# Stated as a distance rather than a speed on purpose. The rounding this defends
+# against is a fixed number of pixels regardless of how long the window is, so a speed
+# threshold would guard a long window too tightly and a short one not at all.
+MIN_VERTICAL_STEPS = 2.0
+
+# The first two checks. Either one on its own is enough to call a hit.
 #
 # Both were measured on one rally, where every combination of 90-110 degrees with
 # 40-50% returned the same ten events and no false ones. They sit in the middle of
@@ -230,8 +285,16 @@ def find_hit_candidates_by_velocity_change(
         if max(speed_before, speed_after) < MOTION_GATE_QUANTA * step:
             continue
 
+        # Down the picture over the window before, and up it over the window after.
+        # Free flight cannot do this at any camera angle, so this frame is excused
+        # the apex guard below - the guard has nothing left to protect against here.
+        rose_after_falling = (
+            y[i] - y[i - span] >= MIN_VERTICAL_STEPS * step
+            and y[i + span] - y[i] <= -MIN_VERTICAL_STEPS * step
+        )
+
         change = float(np.hypot(after_x - before_x, after_y - before_y))
-        if change < MIN_CHANGE_QUANTA * step:
+        if change < MIN_CHANGE_QUANTA * step and not rose_after_falling:
             continue
 
         turn = np.degrees(np.arctan2(after_y, after_x) - np.arctan2(before_y, before_x))
@@ -243,6 +306,8 @@ def find_hit_candidates_by_velocity_change(
             by.append("direction")
         if speed_change >= MIN_SPEED_CHANGE:
             by.append("speed")
+        if rose_after_falling:
+            by.append("rise")
         if not by:
             continue
 
@@ -300,6 +365,26 @@ def find_events(
         else:
             events.append(Event(serve, "first_flight", "serve"))
     return sorted(events), candidates
+
+
+def find_landing(events: list[Event]) -> Event | None:
+    """The moment the shuttle reached the floor: the last hit of the rally.
+
+    The floor bends the shuttle's path exactly as a racket does, which is why hit
+    detection has already found this moment - see WHAT THIS DOES NOT DO in the module
+    docstring, where the floor is counted as a hit. Nothing in the motion itself
+    separates the two. What separates them is position in the sequence: once the
+    shuttle is on the ground the rally is over, so there is nothing left to detect
+    after it.
+
+    ASSUMPTION about the input: the clip holds a single rally and runs to the end of
+    it. A clip cut mid-rally returns its last racket hit instead, and nothing here can
+    tell the difference - the shape of a hit and the shape of a landing are the same.
+
+    Returns None when there are no events at all, rather than raising: a clip where
+    nothing was detected has no landing, and that is an answer.
+    """
+    return events[-1] if events else None
 
 
 def find_serve_by_first_flight(
