@@ -22,6 +22,8 @@ time. Everything else is per clip, under out/<clip>/:
                               and which ones became events
     hit_attribution/          who the model says hit each one, and its raw
                               per-window output for the whole clip
+    outcome_prediction/       where the landing was on the court, whether it was in,
+                              and who won - as a frame, as a plan view and in words
 
 and out/summary.csv across all clips. Read that first: ten folders of pictures are
 not scannable, one table is.
@@ -55,6 +57,7 @@ from court_detection import (
     isolate_static_background_median,
     merge_collinear_segments,
     select_court_boundary,
+    to_court_metres,
     zoom_court_corners,
 )
 from hit_attribution import (
@@ -75,6 +78,18 @@ from hit_detection import (
     find_events,
     find_landing,
     review_frame,
+)
+from outcome_prediction import (
+    GREY,
+    SINGLES,
+    call_text,
+    call_in_or_out_by_court_bounds,
+    check_last_hit_crossed_the_net,
+    decide_winner_from_landing,
+    draw_court_plan,
+    draw_landing_call,
+    draw_winner_banner,
+    landing_point_in_court_metres,
 )
 from player_pose import (
     PlayerPoses,
@@ -137,6 +152,11 @@ CLIPS: list[str] | None = [
 # frame is predicted 8 times and averaged; 8 predicts each frame once and is 8x
 # faster.
 WINDOW_STEP = 1
+
+# How many frames either side of the landing are drawn beside it, in the frame and in
+# the plan view. Enough to see the shuttle arrive and what it did after touching down,
+# few enough that the landing marker is not lost in a crowd of dots.
+LANDING_CONTEXT_FRAMES = 4
 
 # How many match folders to take from each category when CLIPS is None, and one
 # clip from each folder. Clips inside a match share a venue, a court and a camera,
@@ -476,14 +496,109 @@ def run_attribution(track, players, events, width, height, out_dir, row):
     return verdicts, model_hits
 
 
+def run_outcome(frames, track, events, landing, verdicts, court, out_dir: str,
+                row: dict):
+    """Put the landing on the court, call it in or out, and say who won.
+
+    Returns the landing point, the call and the winner for the review video to carry
+    from the landing to the end of the clip. The call and the winner are None when the
+    detector was not on the shuttle at the landing frame; the point is returned anyway,
+    because where the detector was looking instead is how that failure gets recognised.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    height, width = frames[0].shape[:2]
+
+    point = landing_point_in_court_metres(track, landing, court, width, height)
+    call = outcome = cross = None
+    if point.trusted:
+        call = call_in_or_out_by_court_bounds(point, SINGLES)
+        outcome = decide_winner_from_landing(call)
+        cross = check_last_hit_crossed_the_net(events, verdicts, landing, point)
+
+    # The frames either side of the landing, drawn beside it in both pictures. A
+    # position that is jumping between two places looks exactly like a good one when
+    # only the chosen frame is shown.
+    context = range(max(0, landing.frame - LANDING_CONTEXT_FRAMES),
+                    min(len(track), landing.frame + LANDING_CONTEXT_FRAMES + 1))
+    trail = [(track[i].x, track[i].y) for i in context]
+    nearby = to_court_metres(np.array(trail), court)
+
+    cv2.imwrite(f"{out_dir}/landing.png",
+                draw_landing_call(frames[landing.frame], court, point, call, outcome,
+                                  cross, trail))
+    cv2.imwrite(f"{out_dir}/court_plan.png",
+                draw_court_plan(point, call, outcome, SINGLES,
+                                [(float(x), float(y)) for x, y in nearby
+                                 if np.isfinite(x) and np.isfinite(y)]))
+
+    with open(f"{out_dir}/summary.txt", "w") as f:
+        f.write(f"landing: frame {point.frame}, shuttle confidence "
+                f"{point.confidence:.2f}\n")
+        f.write(f"court position: ({point.x_m:.2f}, {point.y_m:.2f})m, "
+                f"{point.side} half\n")
+        f.write(f"one detector grid step here: {point.uncertainty_m:.2f}m\n")
+        if call is None:
+            f.write(f"no call: the detector was not on the shuttle at this frame "
+                    f"(confidence {point.confidence:.2f}), so its position cannot be "
+                    f"used\n")
+        else:
+            f.write(f"call ({'singles' if SINGLES else 'doubles'}): "
+                    f"{'IN' if call.inside else 'OUT'} by {abs(call.margin_m):.2f}m "
+                    f"= {call.margin_steps:.1f} grid steps"
+                    f"{' - MARGINAL' if call.marginal else ''}\n")
+            f.write(f"margin to singles bounds {call.singles_margin_m:+.2f}m, "
+                    f"to doubles bounds {call.doubles_margin_m:+.2f}m\n")
+            f.write(f"winner: {outcome.winner.upper()} - {outcome.reason}\n")
+            if cross.verdict == "unknown":
+                f.write("last racket hit: not attributed to either player, so whether "
+                        "the shuttle crossed the net is unknown\n")
+            else:
+                if cross.verdict == "crossed":
+                    what = "crossed the net on its last flight"
+                else:
+                    what = ("came down on the side it was hit from - a net shot or a "
+                            "mishit, or a stage under this is wrong")
+                f.write(f"last racket hit: frame {cross.hit_frame}, attributed "
+                        f"{cross.hitter.upper()}; the landing is in the {point.side} "
+                        f"half, so the shuttle {what}\n")
+        # The neighbouring frames, so a suspect position is judged against what the
+        # detector said either side of it without opening the track.
+        f.write("track around the landing:\n")
+        for i, (x_m, y_m) in zip(context, nearby):
+            f.write(f"  {i:5d} ({track[i].x:7.1f}, {track[i].y:7.1f})px  "
+                    f"conf {track[i].confidence:.2f}  "
+                    f"({x_m:6.2f}, {y_m:6.2f})m\n")
+
+    row["landing_x_m"] = round(point.x_m, 2) if point.placed else ""
+    row["landing_y_m"] = round(point.y_m, 2) if point.placed else ""
+    row["landing_side"] = point.side if point.placed else ""
+    row["uncertainty_m"] = round(point.uncertainty_m, 3) if point.placed else ""
+    if call is not None:
+        row["call"] = "in" if call.inside else "out"
+        row["marginal"] = int(call.marginal)
+        row["margin_m"] = round(call.margin_m, 2)
+        row["margin_steps"] = round(call.margin_steps, 1)
+        row["winner"] = outcome.winner
+        row["last_hitter"] = cross.hitter or ""
+        row["last_hit_crossed_net"] = cross.verdict
+    return point, call, outcome
+
+
 def write_review_video(frames, track, events, landing, court, players, verdicts,
-                       model_hits, fps: float, path: str) -> None:
+                       model_hits, point, call, outcome, fps: float, path: str) -> None:
     """The one video that shows everything the pipeline currently knows.
 
     players may be None when the pose stage failed, in which case this is the video
     it always was. Every other stage is guarded the same way, for the same reason:
     one stage falling over should cost its own output and nothing else. landing is None
     on a clip where no hit was found at all.
+
+    call and outcome are held from the landing to the end of the clip rather than shown
+    for two frames like the hit captions. They are the answer to the whole video, and
+    the natural way to check that is to scrub to the end - where a caption that flashed
+    by at the landing is not. The winner goes across the top as a banner and the numbers
+    behind it stay in the caption stack, because one of those is the answer and the
+    other is the working.
     """
     height, width = frames[0].shape[:2]
 
@@ -514,6 +629,23 @@ def write_review_video(frames, track, events, landing, court, players, verdicts,
         landing_frames = set(range(landing.frame, landing.frame + HIT_LABEL_FRAMES))
         for frame in landing_frames:
             lines.setdefault(frame, []).insert(0, ("LANDING", ORANGE))
+        # One line from the landing to the end: the call, or why there is not one. The
+        # second matters as much as the first - a clip that ends with no verdict should
+        # say so in the video, not only by a blank column in the table.
+        caption = colour = None
+        if outcome is not None:
+            # The numbers only. The winner is the banner's job, and a caption repeating
+            # it was long enough to run underneath that banner.
+            caption, colour = call_text(call), ORANGE
+        elif point is not None:
+            caption = (f"NO CALL - shuttle not tracked at the landing "
+                       f"(conf {point.confidence:.2f})")
+            colour = GREY
+        if caption is not None:
+            for frame in range(landing.frame, len(frames)):
+                lines.setdefault(frame, []).insert(
+                    1 if frame in landing_frames else 0, (caption, colour)
+                )
     for frame, entry in verdict_labels(verdicts or [], prefix="at hit: ").items():
         lines.setdefault(frame, []).append(entry)
     for frame, entry in verdict_labels(model_hits or [], prefix="model: ",
@@ -523,10 +655,14 @@ def write_review_video(frames, track, events, landing, court, players, verdicts,
     by_frame = {p.frame: p for p in players} if players else {}
     writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps,
                              (width, height))
+    decided = landing.frame if landing is not None and outcome is not None else None
     for frame, peak in zip(frames, track):
-        writer.write(review_frame(frame, peak, lines.get(peak.frame), court,
-                                  by_frame.get(peak.frame),
-                                  landing=peak.frame in landing_frames))
+        panel = review_frame(frame, peak, lines.get(peak.frame), court,
+                             by_frame.get(peak.frame),
+                             landing=peak.frame in landing_frames)
+        if decided is not None and peak.frame >= decided:
+            draw_winner_banner(panel, call, outcome)
+        writer.write(panel)
     writer.release()
 
 
@@ -607,7 +743,10 @@ def process_clip(video_path: str) -> dict:
         "n_events": "", "event_frames": "", "smallest_gap": "",
         "landing_frame": "", "landing_conf": "", "attr_near": "",
         "attr_far": "", "attr_nohit": "", "attr_breaks": "", "attr_min_margin": "",
-        "model_hits": "", "model_hits_unmatched": "", "error": "",
+        "model_hits": "", "model_hits_unmatched": "",
+        "landing_x_m": "", "landing_y_m": "", "landing_side": "", "call": "",
+        "marginal": "", "margin_m": "", "margin_steps": "", "uncertainty_m": "",
+        "winner": "", "last_hitter": "", "last_hit_crossed_net": "", "error": "",
     }
     out_dir = f"{OUT_ROOT}/{row['clip']}"
 
@@ -671,9 +810,25 @@ def process_clip(video_path: str) -> dict:
             row["error"] = (row["error"] + " | " if row["error"] else "") + \
                 f"attribution: {traceback.format_exc(limit=1).strip()}"
 
+    # The one stage that answers who won. It needs the court to place the landing and a
+    # landing to place, so a clip missing either gets no verdict rather than a guess.
+    point = call = outcome = None
+    if court is None or landing is None:
+        row["error"] = (row["error"] + " | " if row["error"] else "") + \
+            f"outcome: skipped, no {'court' if court is None else 'landing'}"
+    else:
+        try:
+            point, call, outcome = run_outcome(
+                frames, track, events, landing, verdicts, court,
+                f"{out_dir}/outcome_prediction", row)
+        except Exception:
+            row["error"] = (row["error"] + " | " if row["error"] else "") + \
+                f"outcome: {traceback.format_exc(limit=1).strip()}"
+
     try:
         write_review_video(frames, track, events, landing, court, players, verdicts,
-                           model_hits, fps, review_video_path(row["clip"]))
+                           model_hits, point, call, outcome, fps,
+                           review_video_path(row["clip"]))
     except Exception:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
             f"review: {traceback.format_exc(limit=1).strip()}"
@@ -705,6 +860,10 @@ def main():
               f"landing={row['landing_frame'] or 'none'}  "
               f"near/far/nohit={row['attr_near']}/{row['attr_far']}/"
               f"{row['attr_nohit']} breaks={row['attr_breaks']}  "
+              f"call={row['call'] or 'none'}"
+              f"{' (marginal)' if row['marginal'] == 1 else ''}  "
+              f"winner={row['winner'] or 'none'} "
+              f"(last hit {row['last_hit_crossed_net'] or '-'})  "
               f"{row['error']}", flush=True)
 
     print(f"\nsaved {OUT_ROOT}/summary.csv")
@@ -712,6 +871,15 @@ def main():
     failed = [r["clip"] for r in rows if r["court_ok"] != 1]
     print(f"court found on {len(rows) - len(failed)}/{len(rows)} clips"
           + (f"; failed: {', '.join(failed)}" if failed else ""))
+
+    # The answer the whole pipeline exists for, gathered in one place. A star marks a
+    # call closer to the line than the measurement behind it - those are the ones to
+    # watch first.
+    called = [r for r in rows if r["winner"]]
+    print(f"winner called on {len(called)}/{len(rows)} clips"
+          + ("; " + ", ".join(
+              f"{r['clip']}: {r['call']} -> {r['winner']}"
+              + ("*" if r["marginal"] == 1 else "") for r in called) if called else ""))
 
 
 if __name__ == "__main__":

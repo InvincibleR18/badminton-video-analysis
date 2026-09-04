@@ -17,6 +17,9 @@ video: of all the lines detected on the floor, which four are the outer boundary
 and what homography maps the real court onto them. The first is a fact, the
 second is a search.
 
+court_position is the mapping run backwards: a point in the picture to a point on
+the court, for the one kind of point that is on the floor.
+
 drawing puts what was found over the empty court, or over a frame of play.
 """
 
@@ -28,9 +31,11 @@ from .court_dimensions import (
     COURT_WIDTH_M,
     COURT_LENGTH_M,
     LINE_WIDTH_M,
+    SINGLES_SIDELINE_M,
     BOUNDARY_CORNERS_M,
     VERIFICATION_LINES,
     court_model_lines,
+    in_bounds_region_m,
     net_foot_line,
     NET_DISTANCE_M,
     NET_HEIGHT_POSTS_M,
@@ -41,6 +46,7 @@ from .find_court_boundary_lines import (
     intersect_lines,
     select_court_boundary,
 )
+from .court_position import to_court_metres
 from .drawing import draw_court_lines, draw_court_model_overlay, zoom_court_corners
 
 __all__ = [
@@ -53,9 +59,11 @@ __all__ = [
     "COURT_WIDTH_M",
     "COURT_LENGTH_M",
     "LINE_WIDTH_M",
+    "SINGLES_SIDELINE_M",
     "BOUNDARY_CORNERS_M",
     "VERIFICATION_LINES",
     "court_model_lines",
+    "in_bounds_region_m",
     "net_foot_line",
     "NET_DISTANCE_M",
     "NET_HEIGHT_POSTS_M",
@@ -63,6 +71,7 @@ __all__ = [
     "CourtCalibrationError",
     "intersect_lines",
     "select_court_boundary",
+    "to_court_metres",
     "draw_court_lines",
     "draw_court_model_overlay",
     "zoom_court_corners",

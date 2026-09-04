@@ -47,7 +47,13 @@ from .attribution import (
     attribute_hit_events,
     detect_model_hits,
 )
-from .drawing import VERDICT_FRAMES, verdict_labels, verdict_text
+from .drawing import (
+    FAR_COLOUR,
+    NEAR_COLOUR,
+    VERDICT_FRAMES,
+    verdict_labels,
+    verdict_text,
+)
 from .features import (
     N_FEATURES,
     WINDOW_LEN,
@@ -78,6 +84,8 @@ __all__ = [
     "anchor_frame",
     "attribute_hit_events",
     "detect_model_hits",
+    "FAR_COLOUR",
+    "NEAR_COLOUR",
     "VERDICT_FRAMES",
     "verdict_labels",
     "verdict_text",

@@ -13,6 +13,7 @@ thresholds. Neither module reads or writes files.
 """
 
 from .hits import (
+    MIN_TRACKED_CONFIDENCE,
     Event,
     HitCandidate,
     find_events,
@@ -31,6 +32,7 @@ from .drawing import (
 )
 
 __all__ = [
+    "MIN_TRACKED_CONFIDENCE",
     "Event",
     "HitCandidate",
     "find_events",

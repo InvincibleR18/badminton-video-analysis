@@ -24,7 +24,13 @@ from typing import NamedTuple
 
 import numpy as np
 
-from court_detection import COURT_LENGTH_M, COURT_WIDTH_M, Court, NET_DISTANCE_M
+from court_detection import (
+    COURT_LENGTH_M,
+    COURT_WIDTH_M,
+    Court,
+    NET_DISTANCE_M,
+    to_court_metres,
+)
 
 from .body_joints import LEFT_ANKLE, MIN_JOINT_SCORE, RIGHT_ANKLE, PersonPose
 
@@ -94,26 +100,6 @@ def pose_ground_point(person: PersonPose) -> tuple[float, float] | None:
         return None
     point = person.joints[confident].mean(axis=0)
     return (float(point[0]), float(point[1]))
-
-
-def to_court_metres(
-    points_px: np.ndarray, court: Court
-) -> np.ndarray:
-    """Image pixels to court metres, for points that are on the floor.
-
-    Returns NaN for any point the mapping cannot place. That happens near the
-    horizon, where the denominator of a perspective divide passes through zero and
-    the metres either side of it are meaningless - a spectator high in the stand can
-    otherwise come back as a plausible-looking position on the court.
-    """
-    points = np.asarray(points_px, dtype=np.float64).reshape(-1, 2)
-    inverse = np.linalg.inv(court.homography)
-    homogeneous = np.hstack([points, np.ones((len(points), 1))]) @ inverse.T
-    w = homogeneous[:, 2]
-    metres = np.full((len(points), 2), np.nan)
-    usable = np.abs(w) > 1e-9
-    metres[usable] = homogeneous[usable, :2] / w[usable, None]
-    return metres
 
 
 def is_on_court(
