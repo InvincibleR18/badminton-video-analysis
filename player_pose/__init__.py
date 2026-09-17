@@ -49,7 +49,7 @@ from .near_and_far import (
     pose_ground_point,
     to_court_metres,
 )
-from .drawing import SKELETON, draw_players, pose_frame
+from .drawing import SKELETON, draw_players, draw_players_plain, pose_frame
 
 __all__ = [
     "JOINT_NAMES",
@@ -77,5 +77,6 @@ __all__ = [
     "to_court_metres",
     "SKELETON",
     "draw_players",
+    "draw_players_plain",
     "pose_frame",
 ]

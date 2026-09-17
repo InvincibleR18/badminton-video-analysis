@@ -1,13 +1,20 @@
-"""Run the whole pipeline and write everything worth looking at.
+"""Run the whole pipeline over one clip or many, and write everything worth looking at.
 
-This is the only runner. It takes a clip or a list of them, runs court detection,
-shuttle detection and hit detection over each, and leaves behind both the answers
-and the intermediate pictures that explain how each stage reached them. Nothing is
-behind a switch: while the pipeline is still being built, the intermediate output
-is the point, and a diagnostic you have to remember to turn on is one you look at
-after the run that needed it.
+This is the only runner. For each clip it runs every stage - court, shuttle, players,
+hits, who made them, where the rally ended and who won - leaves behind the
+intermediate pictures that explain how each stage reached its answer, and draws all
+of it into one demo video. Every stage that can run does: one that fails costs its own
+output and whatever needs it, and the video is still written with what was found.
+Nothing is behind a switch: while the pipeline is still being built, the intermediate
+output is the point, and a diagnostic you have to remember to turn on is one you look
+at after the run that needed it.
 
-WHAT IT WRITES. The review videos go together in out/Review Videos/, one per clip and
+HOW TO RUN IT, from the repository root:
+
+    venv/bin/python run_pipeline.py                     the clips in CLIPS below
+    venv/bin/python run_pipeline.py <clip.mp4> [...]    exactly the clips given
+
+WHAT IT WRITES. The demo videos go together in out/Demo Videos/, one per clip and
 named after it, because they are watched in a sitting rather than looked up one at a
 time. Everything else is per clip, under out/<clip>/:
 
@@ -17,8 +24,8 @@ time. Everything else is per clip, under out/<clip>/:
                               explained the paint equally well, one picture each
     shuttle_detection/        the track, and the network's heatmaps beside the
                               frames they came from
-    player_pose/              both players' joints, frame by frame. Drawn in
-                              review.mp4 rather than in a video of its own
+    player_pose/              both players' joints, frame by frame. Drawn in the
+                              demo video rather than in a video of its own
     hit_detection/            every candidate frame with the numbers behind it,
                               and which ones became events
     hit_attribution/          who the model says hit each one, and its raw
@@ -26,8 +33,9 @@ time. Everything else is per clip, under out/<clip>/:
     outcome_prediction/       where the landing was on the court, whether it was in,
                               and who won - as a frame, as a plan view and in words
 
-and out/summary.csv across all clips. Read that first: ten folders of pictures are
-not scannable, one table is.
+and out/summary.csv, one row per clip. Read that first: ten folders of pictures are
+not scannable, one table is. A run replaces the rows of the clips it ran and keeps the
+rest, so running one clip does not empty the table.
 
 THE TWO NETWORK STAGES ARE CACHED, because they take minutes per clip and
 everything after them takes seconds. If out/<clip>/shuttle_detection/track.csv or
@@ -42,6 +50,7 @@ from __future__ import annotations
 import csv
 import os
 import random
+import sys
 import traceback
 from glob import glob
 
@@ -62,6 +71,17 @@ from court_detection import (
     to_court_metres,
     zoom_court_corners,
 )
+from demo_drawing import (
+    LANDING_BANNER_SECONDS,
+    TRAIL_SECONDS,
+    demo_banners,
+    demo_frame,
+    diagnostic_rows,
+    draw_diagnostic_panel,
+    flight_colours,
+    model_by_frame,
+    motion_by_frame,
+)
 from hit_attribution import (
     alternation_breaks,
     attribute_hit_events,
@@ -69,28 +89,21 @@ from hit_attribution import (
     detect_model_hits,
     load_hit_classifier,
     predict_hit_classes,
-    verdict_labels,
     window_features,
     window_frame_numbers,
 )
 from hit_detection import (
-    HIT_LABEL_FRAMES,
-    ORANGE,
-    YELLOW,
     find_events,
     find_landing,
-    review_frame,
+    measure_motion_change,
 )
 from outcome_prediction import (
-    GREY,
     SINGLES,
-    call_text,
     call_in_or_out_by_court_bounds,
     check_last_hit_crossed_the_net,
     decide_winner_from_landing,
     draw_court_plan,
     draw_landing_call,
-    draw_winner_banner,
     landing_point_in_court_metres,
 )
 from player_pose import (
@@ -118,7 +131,7 @@ from utils import (
 
 DATASET = "dataset/TrackNetV2_dataset"
 OUT_ROOT = "out"
-REVIEW_ROOT = f"{OUT_ROOT}/Review Videos"
+DEMO_ROOT = f"{OUT_ROOT}/Demo Videos"
 WEIGHTS_PATH = "weights/ckpts/TrackNet_best.pt"
 
 # The one rally every threshold in this project was measured against. Written down
@@ -126,21 +139,24 @@ WEIGHTS_PATH = "weights/ckpts/TrackNet_best.pt"
 # remember when the dataset moves - which has already happened once.
 REFERENCE_CLIP = f"{DATASET}/Professional/match1/video/1_01_00.mp4"
 
-# Which clips to run.
+# Which clips to run when none are given on the command line.
 #
 # A list runs exactly those clips. None instead samples a spread across the
 # dataset, described under MATCHES_PER_CATEGORY below. Use [REFERENCE_CLIP] while
 # changing a threshold, since that is the rally the thresholds came from and it
-# runs in seconds off the cache; then set it back to None to find out whether the
-# change survives contact with other footage.
+# runs in seconds off the cache; then set it back to find out whether the change
+# survives contact with other footage.
 #
-# Written out rather than sampled, because these seven are now the footage the
-# project's findings are attached to - thresholds are quoted against frame numbers
-# inside them, so a sample that quietly returned different clips would strand every
-# one of those references. They are exactly what the sampler below chose before the
-# amateur footage was dropped; see MATCHES_PER_CATEGORY for why dropping a category
-# could not be done by editing that dict alone.
+# The reference clip goes first, so the first result of a batch is the rally every
+# threshold was measured on (GUIDELINES, working practices 12). The seven after it are
+# written out rather than sampled, because they are now the footage the project's
+# findings are attached to - thresholds are quoted against frame numbers inside them,
+# so a sample that quietly returned different clips would strand every one of those
+# references. They are exactly what the sampler below chose before the amateur footage
+# was dropped; see MATCHES_PER_CATEGORY for why dropping a category could not be done
+# by editing that dict alone.
 CLIPS: list[str] | None = [
+    REFERENCE_CLIP,
     f"{DATASET}/Professional/match18/video/3_16_17.mp4",
     f"{DATASET}/Professional/match20/video/2_07_08.mp4",
     f"{DATASET}/Professional/match23/video/1_11_08.mp4",
@@ -149,6 +165,19 @@ CLIPS: list[str] | None = [
     f"{DATASET}/Test/match2/video/1_19_15.mp4",
     f"{DATASET}/Test/match3/video/1_08_09.mp4",
 ]
+
+# The translucent box in the top-right of the demo video, holding the shuttle's
+# confidence, our motion rule's numbers, the model's per-frame answer and the pose
+# scores. False gives the clean video with nothing on it but the play.
+SHOW_DIAGNOSTICS = True
+
+# How long the demo video holds its last frame at the end, carrying the verdict.
+#
+# The landing is the last thing that happens in a rally, so there is barely any video
+# after it - on the reference clip it is frame 619 of 651, which is 1.07 seconds, and
+# the LANDING banner takes half of that. Without a hold the answer the whole video
+# builds up to is on screen for less time than it takes to read.
+END_HOLD_SECONDS = 2.5
 
 # One window predicted per this many frames. 1 slides one frame at a time, so every
 # frame is predicted 8 times and averaged; 8 predicts each frame once and is 8x
@@ -203,8 +232,8 @@ def choose_clips(dataset: str, wanted: dict[str, int], seed: int) -> list[str]:
     return sorted(chosen, key=clip_label)
 
 
-def review_video_path(clip: str) -> str:
-    """Where a clip's review video goes: all of them in one folder, named after the clip.
+def demo_video_path(clip: str) -> str:
+    """Where a clip's demo video goes: all of them in one folder, named after the clip.
 
     Together rather than one inside each clip's folder, because these are watched in a
     sitting, one after another, and a folder each turns that into eight trips through
@@ -212,8 +241,8 @@ def review_video_path(clip: str) -> str:
     clip it is without opening it, and so the order they sort in is the order the batch
     ran in.
     """
-    os.makedirs(REVIEW_ROOT, exist_ok=True)
-    return f"{REVIEW_ROOT}/{clip}.mp4"
+    os.makedirs(DEMO_ROOT, exist_ok=True)
+    return f"{DEMO_ROOT}/{clip}.mp4"
 
 
 def clip_label(video_path: str) -> str:
@@ -374,8 +403,8 @@ def run_poses(frames, court, fps: float, out_dir: str, row: dict):
     Cached like the shuttle track and for the same reason: the two networks together
     take minutes per clip while everything after them takes seconds.
 
-    No overlay video of its own: review.mp4 carries the same skeletons alongside the
-    court, the shuttle and the verdict, and one video that answers every question
+    No overlay video of its own: the demo video carries the same skeletons alongside
+    the court, the shuttle and the verdict, and one video that answers every question
     beats two that each answer part of one.
 
     A court is required, and the caller must not call this without one. Who is
@@ -467,8 +496,11 @@ def run_attribution(track, players, events, width, height, out_dir, row):
     through it in about a second, so there is nothing to save and a stale file would
     be worse than useless.
 
-    Returns the verdicts, or None if there is nothing to attribute - a clip with no
-    poses cannot be asked this question at all.
+    Returns the verdicts, the model's own hits, and the raw per-window output with
+    the frame each window is about. The last two are returned rather than only
+    written to disk because the demo video shows the model's answer at every frame,
+    not only at the hits, and re-running the classifier to get back a number this
+    function already has would be a second copy of it.
     """
     os.makedirs(out_dir, exist_ok=True)
 
@@ -530,14 +562,14 @@ def run_attribution(track, players, events, width, height, out_dir, row):
     row["model_hits_unmatched"] = sum(
         not any(-1 <= h.frame - e.frame <= 9 for e in events) for h in model_hits
     )
-    return verdicts, model_hits
+    return verdicts, model_hits, probs, claim_frames
 
 
 def run_outcome(frames, track, events, landing, verdicts, court, out_dir: str,
                 row: dict):
     """Put the landing on the court, call it in or out, and say who won.
 
-    Returns the landing point, the call and the winner for the review video to carry
+    Returns the landing point, the call and the winner for the demo video to carry
     from the landing to the end of the clip. The call and the winner are None when the
     detector was not on the shuttle at the landing frame; the point is returned anyway,
     because where the detector was looking instead is how that failure gets recognised.
@@ -621,85 +653,68 @@ def run_outcome(frames, track, events, landing, verdicts, court, out_dir: str,
     return point, call, outcome
 
 
-def write_review_video(frames, track, events, landing, court, players, verdicts,
-                       model_hits, point, call, outcome, fps: float, path: str) -> None:
-    """The one video that shows everything the pipeline currently knows.
+def write_demo_video(frames, fps: float, track, court, players, events, landing,
+                     verdicts, probs, claim_frames, call, outcome, no_call: str,
+                     path: str) -> None:
+    """The clip's one video: the play, with everything the pipeline found drawn on it.
 
-    players may be None when the pose stage failed, in which case this is the video
-    it always was. Every other stage is guarded the same way, for the same reason:
-    one stage falling over should cost its own output and nothing else. landing is None
-    on a clip where no hit was found at all.
+    Whatever the stages found is drawn and whatever they did not is left out, so a clip
+    that lost its court still gets a video with the shuttle, its flights and its hits -
+    which is exactly the clip worth watching. Only the shuttle track is required: every
+    frame is built around it, and it is what the diagnostic panel's first row reads.
 
-    call and outcome are held from the landing to the end of the clip rather than shown
-    for two frames like the hit captions. They are the answer to the whole video, and
-    the natural way to check that is to scrub to the end - where a caption that flashed
-    by at the landing is not. The winner goes across the top as a banner and the numbers
-    behind it stay in the caption stack, because one of those is the answer and the
-    other is the working.
+    court, players, verdicts and probs are None when their stage did not run, events is
+    empty and landing None when no hit was found, and call and outcome are None when
+    there is no answer - with no_call saying why, which is what the video then ends on.
     """
     height, width = frames[0].shape[:2]
 
-    # Up to four lines, answering different questions at the same frame:
-    #
-    #   LANDING       this hit was the shuttle reaching the floor, so the rally ended
-    #   HIT <rule>    the shuttle's motion found a hit here, and which check noticed
-    #   at hit:       what the model says about THAT hit, asked because we asked
-    #   model:        what the model claims here entirely on its own
-    #
-    # The second is the one that says whether a hit the trajectory found is real. A
-    # confident "NO HIT" against a yellow HIT line is the trajectory being wrong, and
-    # that pairing is only visible with both on screen at the same frame.
-    #
-    # The third is the model unprompted, and where it appears without a yellow line
-    # above it, it is claiming a hit the trajectory missed - or inventing one.
-    lines: dict[int, list[tuple[str, tuple]]] = {}
-    for event in events:
-        for offset in range(HIT_LABEL_FRAMES):
-            lines.setdefault(event.frame + offset, []).append(
-                (f"HIT {event.caught_by}", YELLOW)
-            )
-    # The landing keeps its HIT line as well as gaining this one. It is a hit - by the
-    # floor - and dropping that would make the video disagree with hits.csv, where it is
-    # still one of the candidate rows.
-    landing_frames = set()
-    if landing is not None:
-        landing_frames = set(range(landing.frame, landing.frame + HIT_LABEL_FRAMES))
-        for frame in landing_frames:
-            lines.setdefault(frame, []).insert(0, ("LANDING", ORANGE))
-        # One line from the landing to the end: the call, or why there is not one. The
-        # second matters as much as the first - a clip that ends with no verdict should
-        # say so in the video, not only by a blank column in the table.
-        caption = colour = None
-        if outcome is not None:
-            # The numbers only. The winner is the banner's job, and a caption repeating
-            # it was long enough to run underneath that banner.
-            caption, colour = call_text(call), ORANGE
-        elif point is not None:
-            caption = (f"NO CALL - shuttle not tracked at the landing "
-                       f"(conf {point.confidence:.2f})")
-            colour = GREY
-        if caption is not None:
-            for frame in range(landing.frame, len(frames)):
-                lines.setdefault(frame, []).insert(
-                    1 if frame in landing_frames else 0, (caption, colour)
-                )
-    for frame, entry in verdict_labels(verdicts or [], prefix="at hit: ").items():
-        lines.setdefault(frame, []).append(entry)
-    for frame, entry in verdict_labels(model_hits or [], prefix="model: ",
-                                       show_run_length=True).items():
-        lines.setdefault(frame, []).append(entry)
+    # What the top line says, frame by frame, and from which frame the verdict replaces
+    # it. The LANDING banner gets its full hold first: it is what the verdict is the
+    # consequence of, and the two on screen together would be one covering the other.
+    banners, _ = demo_banners(events, verdicts, landing, fps)
+    verdict_from = (None if landing is None
+                    else landing.frame + max(1, round(LANDING_BANNER_SECONDS * fps)))
 
-    by_frame = {p.frame: p for p in players} if players else {}
+    # Which flight each frame belongs to, and how far back the trail reaches. The trail
+    # is not cut at a hit - it spans a fixed two seconds, so it usually covers three
+    # flights and draws each of them in its own colour.
+    trail = (flight_colours(events, landing, len(frames)),
+             max(1, round(TRAIL_SECONDS * fps)))
+
+    poses_by_frame = {p.frame: p for p in players or []}
+    motion = motion_by_frame(measure_motion_change(track, fps, width, height))
+    model = {} if probs is None else model_by_frame(probs, claim_frames)
+    event_frames = {e.frame for e in events}
+
+    def compose(index: int, show_verdict: bool):
+        # The shuttle, and the flight behind it, are held at the landing from the
+        # landing onwards - see demo_frame.
+        at = index if landing is None else min(index, landing.frame)
+        image = demo_frame(
+            frames[index], track, at, court,
+            poses_by_frame.get(index), banners.get(index),
+            landing=landing is not None and index >= landing.frame,
+            verdict=(call, outcome, no_call) if show_verdict else None,
+            trail=trail,
+        )
+        if SHOW_DIAGNOSTICS:
+            draw_diagnostic_panel(image, diagnostic_rows(
+                index, track, poses_by_frame.get(index), motion, model, event_frames),
+                frame=index)
+        return image
+
     writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps,
                              (width, height))
-    decided = landing.frame if landing is not None and outcome is not None else None
-    for frame, peak in zip(frames, track):
-        panel = review_frame(frame, peak, lines.get(peak.frame), court,
-                             by_frame.get(peak.frame),
-                             landing=peak.frame in landing_frames)
-        if decided is not None and peak.frame >= decided:
-            draw_winner_banner(panel, call, outcome)
-        writer.write(panel)
+    for index in range(len(frames)):
+        writer.write(compose(index, verdict_from is not None and index >= verdict_from))
+    # The verdict is forced on for the hold rather than inherited from the last frame,
+    # because a landing in the final half second never reaches verdict_from at all and
+    # that is exactly the clip whose ending needs to be readable. A clip with no landing
+    # never reaches it either, and the hold is the one place that says why.
+    closing = compose(len(frames) - 1, True)
+    for _ in range(round(END_HOLD_SECONDS * fps)):
+        writer.write(closing)
     writer.release()
 
 
@@ -754,11 +769,23 @@ def write_hits_csv(path: str, events, candidates, track, landing=None) -> None:
 
 
 def write_summary(path: str, rows: list[dict]) -> None:
-    """The table across clips, rewritten after each one finishes."""
+    """The table across clips, one row per clip, rewritten after each clip finishes.
+
+    rows replace whatever the file already holds for the same clips, and every other
+    row is kept, so a run of one clip updates that clip's row instead of leaving a
+    table of one. A kept row is from whichever run last did that clip, possibly on
+    older code, and a column added since then is blank in it.
+    """
+    fresh = {row["clip"] for row in rows}
+    kept = []
+    if os.path.exists(path):
+        with open(path, newline="") as f:
+            kept = [row for row in csv.DictReader(f) if row["clip"] not in fresh]
     with open(path, "w", newline="") as f:
-        out = csv.DictWriter(f, fieldnames=list(rows[0]))
+        out = csv.DictWriter(f, fieldnames=list(rows[0]), restval="",
+                             extrasaction="ignore")
         out.writeheader()
-        out.writerows(rows)
+        out.writerows(sorted(kept + rows, key=lambda row: row["clip"]))
 
 
 def process_clip(video_path: str) -> dict:
@@ -767,8 +794,10 @@ def process_clip(video_path: str) -> dict:
     The stages are guarded separately because they are independent. Hit detection
     needs only the track, the frame rate and the frame size; the shuttle network
     needs the empty court but not the homography. So a clip whose court cannot be
-    found still gets its shuttle and its hits, and its review video without the
-    court lines - which is exactly the clip where seeing them matters.
+    found still gets its shuttle and its hits, and its demo video without the court
+    lines - which is exactly the clip where seeing them matters. Only losing the frames
+    or the shuttle track stops a clip early, because every later stage and the video
+    are built on those.
     """
     parts = video_path.split(os.sep)
     row = {
@@ -829,18 +858,19 @@ def process_clip(video_path: str) -> dict:
             row["error"] = (row["error"] + " | " if row["error"] else "") + \
                 f"poses: {traceback.format_exc(limit=1).strip()}"
 
+    hits_ok = True
     try:
         events, landing = run_hits(track, fps, width, height,
                                    f"{out_dir}/hit_detection", row)
     except Exception:
+        hits_ok, events, landing = False, [], None
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
             f"hits: {traceback.format_exc(limit=1).strip()}"
-        return row
 
-    verdicts = model_hits = None
-    if players is not None and court is not None:
+    verdicts = probs = claim_frames = None
+    if players is not None and court is not None and hits_ok:
         try:
-            verdicts, model_hits = run_attribution(
+            verdicts, _, probs, claim_frames = run_attribution(
                 track, players, events, width, height,
                 f"{out_dir}/hit_attribution", row)
         except Exception:
@@ -849,34 +879,41 @@ def process_clip(video_path: str) -> dict:
 
     # The one stage that answers who won. It needs the court to place the landing and a
     # landing to place, so a clip missing either gets no verdict rather than a guess.
-    point = call = outcome = None
+    # no_call is what the video ends on when there is no answer, so it has to name the
+    # stage that stopped the answer rather than only saying there is none.
+    call = outcome = None
+    no_call = "the shuttle was not tracked at the landing"
     if court is None or landing is None:
+        no_call = ("no court was found" if court is None
+                   else "hit detection failed" if not hits_ok
+                   else "no hit was found")
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
             f"outcome: skipped, no {'court' if court is None else 'landing'}"
     else:
         try:
-            point, call, outcome = run_outcome(
+            _, call, outcome = run_outcome(
                 frames, track, events, landing, verdicts, court,
                 f"{out_dir}/outcome_prediction", row)
         except Exception:
+            no_call = "the outcome stage failed"
             row["error"] = (row["error"] + " | " if row["error"] else "") + \
                 f"outcome: {traceback.format_exc(limit=1).strip()}"
 
     try:
-        write_review_video(frames, track, events, landing, court, players, verdicts,
-                           model_hits, point, call, outcome, fps,
-                           review_video_path(row["clip"]))
+        write_demo_video(frames, fps, track, court, players, events, landing, verdicts,
+                         probs, claim_frames, call, outcome, no_call,
+                         demo_video_path(row["clip"]))
     except Exception:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
-            f"review: {traceback.format_exc(limit=1).strip()}"
+            f"demo: {traceback.format_exc(limit=1).strip()}"
     return row
 
 
 def main():
     os.makedirs(OUT_ROOT, exist_ok=True)
-    clips = CLIPS if CLIPS is not None else choose_clips(
+    clips = sys.argv[1:] or (CLIPS if CLIPS is not None else choose_clips(
         DATASET, MATCHES_PER_CATEGORY, SEED
-    )
+    ))
     print(f"{len(clips)} clip(s):")
     for path in clips:
         print(f"  {path}")
@@ -903,7 +940,7 @@ def main():
               f"(last hit {row['last_hit_crossed_net'] or '-'})  "
               f"{row['error']}", flush=True)
 
-    print(f"\nsaved {OUT_ROOT}/summary.csv")
+    print(f"\nsaved {OUT_ROOT}/summary.csv; demo videos in {DEMO_ROOT}/")
 
     failed = [r["clip"] for r in rows if r["court_ok"] != 1]
     print(f"court found on {len(rows) - len(failed)}/{len(rows)} clips"

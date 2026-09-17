@@ -31,7 +31,7 @@ from court_detection import (
     net_foot_line,
 )
 from hit_attribution import FAR_COLOUR, NEAR_COLOUR
-from hit_detection import ORANGE, draw_caption
+from hit_detection import ORANGE, draw_caption, banner_scale, draw_top_banner
 
 from .landing_call import Call, CrossCheck, LandingPoint, Outcome
 
@@ -52,12 +52,8 @@ PLAN_NET = (0, 255, 255)
 GREY = (150, 150, 150)
 WHITE = (255, 255, 255)
 
-# The winner's banner is sized from the width of whatever it is drawn on, so it comes
-# out the same size relative to the picture on a 1280-wide video frame and on the much
-# narrower plan view. 640 gives font scale 2.0 on 720p footage, which is about a
-# 45-pixel-tall capital - readable while the video plays rather than only when paused.
-BANNER_WIDTH_PER_SCALE = 640
-BANNER_TOP_FRACTION = 0.06
+# How the banner is sized and where it sits are hit_detection.drawing's, so that the
+# demo video's hit labels come out the same size in the same place as this.
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 _WINNER_COLOUR = {"near": NEAR_COLOUR, "far": FAR_COLOUR}
@@ -92,28 +88,19 @@ def draw_winner_banner(image: np.ndarray, call: Call, outcome: Outcome,
     top. Without it the banner sits a fixed fraction down from the top edge, which is
     what a video frame wants - the play is in the middle and the corners are free.
     """
-    height, width = image.shape[:2]
-    scale = width / BANNER_WIDTH_PER_SCALE
-    thickness = max(2, round(width / 320))
-
-    text = f"{outcome.winner.upper()} WINS!"
-    (text_width, text_height), _ = cv2.getTextSize(text, _FONT, scale, thickness)
-    top = int(round(height * BANNER_TOP_FRACTION)) if top_px is None else top_px
-    baseline_y = top + text_height
-    draw_caption(image, text, ((width - text_width) // 2, baseline_y),
-                 _WINNER_COLOUR[outcome.winner], scale, thickness)
+    scale, thickness = banner_scale(image.shape[1])
+    baseline_y, text_height = draw_top_banner(
+        image, f"{outcome.winner.upper()} WINS!", _WINNER_COLOUR[outcome.winner],
+        top_px, scale, thickness,
+    )
 
     if call.marginal:
         # Short on purpose: it is centred under the banner and the caption stack runs
         # down the left, so a long line reaches across and sits on top of it. The
         # metres are already in that stack.
-        note = f"TOO CLOSE TO CALL - {call.margin_steps:.1f} grid steps"
-        note_scale, note_thickness = scale * 0.35, max(1, thickness // 2)
-        (note_width, note_height), _ = cv2.getTextSize(note, _FONT, note_scale,
-                                                       note_thickness)
-        draw_caption(image, note, ((width - note_width) // 2,
-                                   baseline_y + note_height + text_height // 2),
-                     ORANGE, note_scale, note_thickness)
+        draw_top_banner(image, f"TOO CLOSE TO CALL - {call.margin_steps:.1f} grid steps",
+                        ORANGE, baseline_y + text_height // 2,
+                        scale * 0.35, max(1, thickness // 2))
     return image
 
 

@@ -38,7 +38,8 @@ def _project(homography: np.ndarray, axis: str, value: float,
     ).reshape(-1, 2)
 
 
-def draw_court_lines(image: np.ndarray, court: Court) -> np.ndarray:
+def draw_court_lines(image: np.ndarray, court: Court, colour: tuple = MAGENTA,
+                     thickness: int = 1) -> np.ndarray:
     """The court's painted lines in magenta, drawn onto `image` in place.
 
     Magenta because nothing else on a badminton court is: the floor is green or blue,
@@ -49,13 +50,17 @@ def draw_court_lines(image: np.ndarray, court: Court) -> np.ndarray:
 
     Only the paint. Everything draw_court_model_overlay adds on top - the corner
     markers, the caption, the net's foot - is there to check the calibration, and
-    this version goes over every frame of a review video where the play is what
-    matters: the markers are red circles competing with the red circle round the
-    shuttle, and the caption sits across the far court on top of the players.
+    this version goes under every frame of the demo video, where the play is what
+    matters and a caption across the far court would sit on top of the players.
+
+    colour and thickness are here for the demo video, which wants a heavier line -
+    one pixel is right for checking whether the model sits on the paint and too thin
+    to read on a screen across a room. The defaults are what every diagnostic uses.
     """
     for axis, value, start, end in court_model_lines():
         projected = _project(court.homography, axis, value, start, end)
-        cv2.polylines(image, [projected.round().astype(np.int32)], False, MAGENTA, 1)
+        cv2.polylines(image, [projected.round().astype(np.int32)], False, colour,
+                      thickness)
     return image
 
 

@@ -215,6 +215,44 @@ class HitCandidate(NamedTuple):
     selected: bool
 
 
+class MotionMeasurement(NamedTuple):
+    """What the velocity rule measured at one frame, before it decided anything.
+
+    Kept for every frame that can be measured at all, including the ones the gates
+    throw out. find_hit_candidates_by_velocity_change used to measure and judge in
+    one loop, so the only numbers that survived were for the frames that passed -
+    28 of 651 on the reference clip. Anything wanting to show what the rule saw at
+    an ordinary frame had to recompute it, and a second copy of a measurement drifts
+    from the first.
+
+    stopped_by names the first gate that rejected the frame - "untracked", "still"
+    or "apex" - and is empty when it passed all three. caught_by names the checks
+    that fired and is empty when none did. A frame is a candidate exactly when
+    stopped_by is empty and caught_by is not.
+
+    turn_degrees and speed_change are nan when the shuttle moved on neither side: an
+    angle between two zero-length velocities has no value, and the relative speed
+    change divides by the larger of the two speeds. The "still" gate is what keeps
+    those frames out of the rule; nan is what the two numbers are worth if anything
+    reads them anyway.
+
+    confidence is the frame's own detector confidence; tracked_confidence is the
+    rolling median over TRACKED_WINDOW_SECONDS, which is what the first gate tests.
+    """
+
+    frame: int
+    confidence: float
+    tracked_confidence: float
+    speed_before: float
+    speed_after: float
+    change_px: float
+    turn_degrees: float
+    speed_change: float
+    rose_after_falling: bool
+    caught_by: str
+    stopped_by: str
+
+
 def rounding_step(frame_width: int, frame_height: int) -> float:
     """How far apart the positions the detector can report are, in video pixels.
 
@@ -235,26 +273,28 @@ def _velocity(x: np.ndarray, y: np.ndarray, start: int, span: int) -> tuple[floa
     return (x[start + span] - x[start]) / span, (y[start + span] - y[start]) / span
 
 
-def find_hit_candidates_by_velocity_change(
+def measure_motion_change(
     track: list[ShuttlePeak],
     fps: float,
     frame_width: int,
     frame_height: int,
-) -> list[HitCandidate]:
-    """Find the frames where the shuttle's motion changed enough to be a hit.
+) -> list[MotionMeasurement]:
+    """Measure how the shuttle's motion changed, at every frame that has a change.
 
-    track is one entry per frame as shuttle detection produces it. The window and
-    refractory are given as durations so they hold at any frame rate, and the two
-    pixel guards come from the detector's grid, which depends on the video's size.
+    The measuring half of find_hit_candidates_by_velocity_change, split out so the
+    numbers behind a hit - and behind every frame that was not one - can be read
+    without deriving them a second time. The gates are recorded here rather than
+    applied; judging is the caller's job.
+
+    track is one entry per frame as shuttle detection produces it. The window is
+    given as a duration so it holds at any frame rate, and the pixel guards come
+    from the detector's grid, which depends on the video's size.
 
     Frames within one window of either end of the clip cannot be measured - there is
-    no before or after - and are left out.
-
-    This finds hits by the motion *changing*. The serve changes nothing, because
-    before it there is no motion at all; find_serve_by_first_flight covers that.
+    no before or after - and are left out, so this list is shorter than the track and
+    each entry's frame says which frame it is about.
     """
     span = max(1, round(WINDOW_SECONDS * fps))
-    refractory = max(1, round(REFRACTORY_SECONDS * fps))
     step = rounding_step(frame_width, frame_height)
 
     x = np.array([p.x for p in track], dtype=np.float64)
@@ -268,39 +308,34 @@ def find_hit_candidates_by_velocity_change(
         max(1, round(TRACKED_WINDOW_SECONDS * fps / 2)),
     )
 
-    passed: list[HitCandidate] = []
+    measured: list[MotionMeasurement] = []
     for i in range(span, n - span):
-        # The whole window has to be tracked, not just its middle. The measurement
-        # uses frames i-span to i+span, so a window with one foot in an untracked
-        # stretch is measuring against a position that was never the shuttle. On the
-        # measured clip that invented a hit at the first tracked frame, whose
-        # incoming velocity came from two frames of noise 578 and 342 pixels apart.
-        if min(tracked[i - span], tracked[i], tracked[i + span]) < MIN_TRACKED_CONFIDENCE:
-            continue
-
         before_x, before_y = _velocity(x, y, i - span, span)
         after_x, after_y = _velocity(x, y, i, span)
         speed_before = float(np.hypot(before_x, before_y))
         speed_after = float(np.hypot(after_x, after_y))
-        if max(speed_before, speed_after) < MOTION_GATE_QUANTA * step:
-            continue
+        fastest = max(speed_before, speed_after)
 
         # Down the picture over the window before, and up it over the window after.
-        # Free flight cannot do this at any camera angle, so this frame is excused
-        # the apex guard below - the guard has nothing left to protect against here.
-        rose_after_falling = (
+        # Free flight cannot do this at any camera angle, so a frame that does it is
+        # excused the apex gate below - the gate has nothing left to protect against.
+        rose_after_falling = bool(
             y[i] - y[i - span] >= MIN_VERTICAL_STEPS * step
             and y[i + span] - y[i] <= -MIN_VERTICAL_STEPS * step
         )
-
         change = float(np.hypot(after_x - before_x, after_y - before_y))
-        if change < MIN_CHANGE_QUANTA * step and not rose_after_falling:
-            continue
 
-        turn = np.degrees(np.arctan2(after_y, after_x) - np.arctan2(before_y, before_x))
-        turn_degrees = abs(float((turn + 180) % 360 - 180))
-        speed_change = abs(speed_after - speed_before) / max(speed_before, speed_after)
+        if fastest == 0.0:
+            turn_degrees = speed_change = float("nan")
+        else:
+            turn = np.degrees(
+                np.arctan2(after_y, after_x) - np.arctan2(before_y, before_x)
+            )
+            turn_degrees = abs(float((turn + 180) % 360 - 180))
+            speed_change = abs(speed_after - speed_before) / fastest
 
+        # nan fails both comparisons, so a still frame catches nothing - which is
+        # what the gate below would have concluded about it anyway.
         by = []
         if turn_degrees >= MIN_TURN_DEGREES:
             by.append("direction")
@@ -308,21 +343,72 @@ def find_hit_candidates_by_velocity_change(
             by.append("speed")
         if rose_after_falling:
             by.append("rise")
-        if not by:
-            continue
 
-        passed.append(HitCandidate(
+        # The three gates in the order the rule applies them, so stopped_by names the
+        # one that actually rejected the frame rather than the last one it failed.
+        #
+        # The whole window has to be tracked, not just its middle. The measurement
+        # uses frames i-span to i+span, so a window with one foot in an untracked
+        # stretch is measuring against a position that was never the shuttle. On the
+        # measured clip that invented a hit at the first tracked frame, whose
+        # incoming velocity came from two frames of noise 578 and 342 pixels apart.
+        if min(tracked[i - span], tracked[i],
+               tracked[i + span]) < MIN_TRACKED_CONFIDENCE:
+            stopped_by = "untracked"
+        elif fastest < MOTION_GATE_QUANTA * step:
+            stopped_by = "still"
+        elif change < MIN_CHANGE_QUANTA * step and not rose_after_falling:
+            stopped_by = "apex"
+        else:
+            stopped_by = ""
+
+        measured.append(MotionMeasurement(
             frame=track[i].frame,
-            turn_degrees=turn_degrees,
-            speed_change=speed_change,
-            change_px=change,
+            confidence=track[i].confidence,
+            tracked_confidence=float(tracked[i]),
             speed_before=speed_before,
             speed_after=speed_after,
-            confidence=track[i].confidence,
+            change_px=change,
+            turn_degrees=turn_degrees,
+            speed_change=speed_change,
+            rose_after_falling=rose_after_falling,
             caught_by="+".join(by),
-            selected=False,
+            stopped_by=stopped_by,
         ))
+    return measured
 
+
+def find_hit_candidates_by_velocity_change(
+    track: list[ShuttlePeak],
+    fps: float,
+    frame_width: int,
+    frame_height: int,
+) -> list[HitCandidate]:
+    """Find the frames where the shuttle's motion changed enough to be a hit.
+
+    The judging half: every measured frame that got past all three gates and tripped
+    at least one check, with the strongest of each burst kept. The refractory is
+    given as a duration so it holds at any frame rate.
+
+    This finds hits by the motion *changing*. The serve changes nothing, because
+    before it there is no motion at all; find_serve_by_first_flight covers that.
+    """
+    refractory = max(1, round(REFRACTORY_SECONDS * fps))
+    passed = [
+        HitCandidate(
+            frame=m.frame,
+            turn_degrees=m.turn_degrees,
+            speed_change=m.speed_change,
+            change_px=m.change_px,
+            speed_before=m.speed_before,
+            speed_after=m.speed_after,
+            confidence=m.confidence,
+            caught_by=m.caught_by,
+            selected=False,
+        )
+        for m in measure_motion_change(track, fps, frame_width, frame_height)
+        if not m.stopped_by and m.caught_by
+    ]
     return _keep_strongest_per_cluster(passed, refractory)
 
 
