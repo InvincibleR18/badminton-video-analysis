@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import csv
+import json
+import os
 
 import cv2
 import numpy as np
@@ -149,3 +151,55 @@ def read_player_poses(path: str) -> list[PlayerPoses]:
                     n_on_court=entry["n_on_court"])
         for frame, entry in sorted(by_frame.items())
     ]
+
+
+def rally_labels_path(video_path: str) -> str:
+    """Where a clip's hand-made labels live: in a labels folder beside the clip's
+    video folder, named after the clip.
+
+        .../match1/video/1_01_00.mp4  ->  .../match1/labels/1_01_00.json
+
+    The dataset already keeps each clip's shuttle positions the same way, in a csv
+    folder beside video, so a clip's labels are found by the same rule.
+
+    Assumption: the video sits in a folder called video. Raises rather than guessing
+    somewhere else to put the file, because labels written to a place nothing looks
+    for are hours of work that silently go missing.
+    """
+    folder, name = os.path.split(os.path.normpath(video_path))
+    if os.path.basename(folder) != "video":
+        raise ValueError(f"expected the clip inside a folder called video, got {video_path}")
+    return os.path.join(os.path.dirname(folder), "labels",
+                        os.path.splitext(name)[0] + ".json")
+
+
+def write_rally_labels(path: str, labels: dict) -> None:
+    """Save a clip's labels: its frame count, the marks in frame order, and how the
+    rally ended.
+
+    One mark per line rather than the standard JSON layout, which spreads each mark
+    over five lines and makes a rally of twenty hits unreadable by eye. Written to a
+    temporary file and then renamed over the real one, so a crash part-way through a
+    save leaves the previous labels intact instead of half a file.
+    """
+    lines = ",\n".join(f"    {json.dumps(mark)}" for mark in labels["marks"])
+    marks = "[\n" + lines + "\n  ]" if lines else "[]"
+    text = (
+        "{\n"
+        f'  "frames": {labels["frames"]},\n'
+        f'  "marks": {marks},\n'
+        f'  "result": {json.dumps(labels["result"])},\n'
+        f'  "winner": {json.dumps(labels["winner"])}\n'
+        "}\n"
+    )
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temporary = path + ".saving"
+    with open(temporary, "w") as f:
+        f.write(text)
+    os.replace(temporary, path)
+
+
+def read_rally_labels(path: str) -> dict:
+    """Read back what write_rally_labels wrote."""
+    with open(path) as f:
+        return json.load(f)

@@ -4,8 +4,14 @@ __pycache__/
 .DS_Store
 .claude/
 
-# Raw datasets - large binary video data, not project source
-dataset/
+# Raw datasets - large binary video data, not project source - except the hand-made
+# labels kept inside it, which cost hours to redo. Written as three rules because
+# "dataset/" plus an exception does not work: git never looks inside an ignored
+# folder, so it never sees the exception. Instead: look inside every folder, skip
+# every file, keep label files.
+dataset/**
+!dataset/**/
+!dataset/**/labels/*.json
 
 # Debug/intermediate pipeline output - regenerable by running the scripts
 out/
