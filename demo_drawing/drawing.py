@@ -260,7 +260,8 @@ def flight_colours(events, landing, n_frames: int) -> list[tuple | None]:
 
 
 def _draw_fading_line(image, track: list[ShuttlePeak], start: int, index: int,
-                      colours: list[tuple | None], thickness: int) -> None:
+                      colours: list[tuple | None], thickness: int,
+                      clear: tuple[int, int, int] | None = None) -> None:
     """The shuttle's path from `start` to `index`, fading and thinning toward the old end.
 
     A segment is drawn only where both of its ends were actually tracked and they are
@@ -277,6 +278,11 @@ def _draw_fading_line(image, track: list[ShuttlePeak], start: int, index: int,
     blend per segment, so the trail is built as a small colour image and a matching
     alpha, both the size of the trail's own bounding box, and composited in one blend.
     Two arrays rather than one mask because the colour now varies along the line.
+
+    clear is (x, y, radius), a disc the trail is kept out of. The trail's newest end is
+    the shuttle itself, so without it the line runs into the target ring and across the
+    shuttle - the one thing in the picture the ring is there to leave visible. The disc
+    is cut out of the alpha, so the line stops at the ring whatever angle it arrives at.
     """
     segments = []
     for i in range(start, index):
@@ -313,6 +319,9 @@ def _draw_fading_line(image, track: list[ShuttlePeak], start: int, index: int,
         wide = max(1, round(thickness * weight))
         cv2.line(tint, *ends, colour, wide, cv2.LINE_AA)
         cv2.line(mask, *ends, round(weight * 255), wide, cv2.LINE_AA)
+    if clear is not None:
+        cx, cy, radius = clear
+        cv2.circle(mask, (cx - x0, cy - y0), radius, 0, -1, cv2.LINE_AA)
 
     alpha = (mask.astype(np.float32) / 255.0)[..., None]
     behind = image[y0:y1, x0:x1].astype(np.float32)
@@ -347,20 +356,25 @@ def draw_shuttle(image, track: list[ShuttlePeak], index: int,
     draw the marker alone.
 
     Nothing is drawn at all below DEMO_MIN_SHUTTLE_CONFIDENCE. No confidence printed
-    beside it either - that number is what the panel's first row is for.
+    beside it either - that number is what the panel's first row is for. Where the
+    marker is drawn, the trail stops at its ring, so nothing covers the shuttle.
     """
     unit = _unit(image.shape[1])
+    peak = track[index]
+    shown = peak.confidence >= DEMO_MIN_SHUTTLE_CONFIDENCE
+    centre = (round(peak.x), round(peak.y))
+    radius = round((_LANDING_RADIUS if landing else _SHUTTLE_RADIUS) * unit)
+
     if trail is not None:
         colours, window = trail
         _draw_fading_line(image, track, max(0, index - window), index, colours,
-                          max(1, round(_TRAIL_THICKNESS * unit)))
+                          max(1, round(_TRAIL_THICKNESS * unit)),
+                          clear=(*centre, radius) if shown else None)
 
-    peak = track[index]
-    if peak.confidence < DEMO_MIN_SHUTTLE_CONFIDENCE:
+    if not shown:
         return
     colour = LANDING_COLOUR if landing else SHUTTLE_COLOUR
-    radius = round((_LANDING_RADIUS if landing else _SHUTTLE_RADIUS) * unit)
-    _draw_target_cross(image, round(peak.x), round(peak.y), radius, colour, unit)
+    _draw_target_cross(image, *centre, radius, colour, unit)
 
 
 def draw_verdict(image, call: Call | None, outcome: Outcome | None,
