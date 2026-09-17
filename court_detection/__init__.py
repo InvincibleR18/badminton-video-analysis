@@ -47,7 +47,12 @@ from .find_court_boundary_lines import (
     select_court_boundary,
 )
 from .court_position import to_court_metres
-from .drawing import draw_court_lines, draw_court_model_overlay, zoom_court_corners
+from .drawing import (
+    draw_boundary_candidate,
+    draw_court_lines,
+    draw_court_model_overlay,
+    zoom_court_corners,
+)
 
 __all__ = [
     "BACKGROUND_SAMPLING",
@@ -72,6 +77,7 @@ __all__ = [
     "intersect_lines",
     "select_court_boundary",
     "to_court_metres",
+    "draw_boundary_candidate",
     "draw_court_lines",
     "draw_court_model_overlay",
     "zoom_court_corners",

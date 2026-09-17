@@ -5,12 +5,34 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
-from .court_dimensions import BOUNDARY_CORNERS_M, _MODEL_ENDPOINTS
+from .court_dimensions import BOUNDARY_CORNERS_M, SINGLES_SIDELINE_M, _MODEL_ENDPOINTS
 from .line_merging import Line
 
 
+# How many tying candidates to hand back. Each one drawn is a picture on disk, and a
+# degenerate clip could tie hundreds of ways; the count of how many there were is
+# reported whether or not they were all kept.
+_MAX_TIED_KEPT = 8
+
+# How far past the end of its paint a corner may sit and still count as on it, in
+# court metres. Half the doubles alley, because the mistake this exists to catch is
+# a boundary built on something one alley outside the real line: its corners then sit
+# a whole alley past the paint. Measured on every clip, a real corner whose paint
+# was detected sits within 5cm of it.
+_CORNER_PAINT_TOL_M = SINGLES_SIDELINE_M / 2
+
+
 class CourtCalibrationError(Exception):
-    """Raised when no candidate boundary is convincing enough to trust."""
+    """Raised when no candidate boundary is convincing enough to trust.
+
+    A tie carries the candidates that tied. A number cannot explain one: knowing two
+    hypotheses account for the evidence equally well says nothing about which two,
+    and that is the part worth looking at. Every other failure carries none.
+    """
+
+    def __init__(self, message: str, candidates: tuple[Court, ...] = ()):
+        super().__init__(message)
+        self.candidates = candidates
 
 
 class Court(NamedTuple):
@@ -19,6 +41,10 @@ class Court(NamedTuple):
     boundary_lines: tuple[Line, Line, Line, Line]  # far, near, left, right
     score: float                                 # agreement of unused lines, 0..1
     runner_up_score: float
+    corner_on_paint: tuple[bool, ...]            # per corner, in the order above
+    # Every court that matched as many lines as this one, this one first, when it
+    # was the corners that chose between them. Empty when the lines alone decided.
+    tied_candidates: tuple[Court, ...] = ()
 
 
 def intersect_lines(line_a: Line, line_b: Line) -> tuple[float, float] | None:
@@ -71,9 +97,28 @@ def select_court_boundary(
     Neither is there any assumption about how much of the frame the court fills,
     which would not survive different framing or a different venue.
 
-    Raises CourtCalibrationError if the best candidate is weak in absolute terms
-    or barely beats the next one, rather than returning an answer that looks
-    valid but is not.
+    When several guesses match the same number of lines, the one with the most
+    corners on paint wins. The four chosen lines carry no information in where they
+    are, but they do in where their paint stops: a real court's corners sit where
+    its lines' paint meets, while a guess built on some other line has to run a
+    boundary on past the end of its paint to reach it. On test_match2 the edge of
+    the green mat sits one doubles alley outside each sideline, and a court
+    stretched onto it matches all eight lines - its singles sidelines land on the
+    real doubles sidelines, and a sideways stretch leaves every horizontal line
+    where it was - but three of its four corners sit a whole alley past the end of
+    the baselines' paint.
+
+    That decides ties only, rather than being a rule every court must pass, because
+    paint can go undetected right at a real corner. On professional_match2 the far
+    baseline runs under floor lettering against the net's top tape and was found
+    only partway, leaving the true far-right corner 2.2m past its paint. As a rule
+    that would reject a court that is right; as a tie-break it only ever chooses
+    between courts the lines already could not separate.
+
+    Raises CourtCalibrationError if the best candidate is weak in absolute terms,
+    ties with another on both lines and corners, or barely beats the next one,
+    rather than returning an answer that looks valid but is not. A tie hands the
+    tying candidates back with it, so the runner can draw them.
     """
     horizontals, verticals = [], []
     for line in lines:
@@ -90,8 +135,15 @@ def select_court_boundary(
     height, width = mask.shape
     world_corners = np.array(BOUNDARY_CORNERS_M, dtype=np.float32)
 
-    best: Court | None = None
-    runner_up = 0.0
+    # Guesses at the best line score so far. Only these have their corners checked:
+    # a guess matching fewer lines cannot win whatever its corners say, and so few
+    # reach the top that checking them costs nothing.
+    best_score = -1.0
+    tied: list[Court] = []        # to draw, at most _MAX_TIED_KEPT of them
+    n_tied = 0                    # all of them, drawn or not
+    leader: Court | None = None   # the most corners on paint among them
+    n_leading = 0                 # how many share the leader's corner count
+    runner_up = 0.0               # the best line score below best_score
 
     for i, top in enumerate(horizontals):
         for bottom in horizontals[i + 1 :]:
@@ -116,30 +168,69 @@ def select_court_boundary(
                         world_corners, np.array(corners, dtype=np.float32)
                     )
                     score = _count_distinct_matches(homography, described)
-                    if best is None or score > best.score:
-                        runner_up = best.score if best else runner_up
-                        best = Court(
-                            homography, tuple(corners), (far, near, left, right), score, 0.0
-                        )
-                    elif score > runner_up:
-                        runner_up = score
+                    if score < best_score:
+                        runner_up = max(runner_up, score)
+                        continue
 
-    if best is None:
+                    boundary = (far, near, left, right)
+                    candidate = Court(
+                        homography, tuple(corners), boundary, score, 0.0,
+                        _corners_on_paint(corners, boundary, homography),
+                    )
+                    if score > best_score:
+                        runner_up = max(runner_up, best_score)
+                        best_score, tied, n_tied = score, [candidate], 1
+                        leader, n_leading = candidate, 1
+                        continue
+
+                    # Every score counts matches over the same eight model lines, so
+                    # reaching here means an exact tie rather than a float coin-toss.
+                    n_tied += 1
+                    if len(tied) < _MAX_TIED_KEPT:
+                        tied.append(candidate)
+                    on_paint = sum(candidate.corner_on_paint)
+                    if on_paint > sum(leader.corner_on_paint):
+                        leader, n_leading = candidate, 1
+                    elif on_paint == sum(leader.corner_on_paint):
+                        n_leading += 1
+
+    if leader is None:
         raise CourtCalibrationError("no candidate produced a usable quadrilateral")
 
-    best = best._replace(runner_up_score=runner_up)
+    best = leader._replace(runner_up_score=runner_up)
     if best.score < min_score:
         raise CourtCalibrationError(
             f"best court fit only explains {best.score:.1%} of the court lines it "
             f"was not built from (need {min_score:.0%}); the detected lines are "
             f"probably not a court"
         )
+    # The leader is always among those drawn, even if it arrived after the drawing
+    # list was full. Most corners on paint first, so when the corners decided, the
+    # court chosen is the first picture.
+    if not any(c is leader for c in tied):
+        tied[-1] = leader
+    tied_courts = tuple(
+        c._replace(runner_up_score=runner_up)
+        for c in sorted(tied, key=lambda c: -sum(c.corner_on_paint))
+    )
+
+    # A tie and a narrow margin are different failures. A narrow margin is a close
+    # call between two courts the evidence ranks; a tie means neither the lines nor
+    # the corners can separate them, which is a fact about the evidence rather than
+    # about a threshold, so it is the one that hands its candidates back.
+    if n_leading > 1:
+        raise CourtCalibrationError(
+            f"{n_leading} candidates explain the evidence equally well at "
+            f"{best.score:.1%} with {sum(best.corner_on_paint)} of 4 corners on paint "
+            f"each ({n_tied} tied on lines alone); nothing distinguishes them",
+            candidates=tied_courts,
+        )
     if best.score - runner_up < min_margin:
         raise CourtCalibrationError(
             f"best fit {best.score:.1%} is too close to the next best "
             f"{runner_up:.1%}; the evidence does not distinguish them"
         )
-    return best
+    return best._replace(tied_candidates=tied_courts if n_tied > 1 else ())
 
 
 def _mean_image_y(line: Line) -> float:
@@ -161,6 +252,49 @@ def _plausible_quad(
         if not (-width <= x <= 2 * width and -height <= y <= 2 * height):
             return False
     return _is_convex_quad(corners)
+
+
+def _corners_on_paint(
+    corners: list[tuple[float, float]],
+    boundary: tuple[Line, Line, Line, Line],
+    homography: np.ndarray,
+) -> tuple[bool, ...]:
+    """Whether each corner lies on the paint of both lines that meet there.
+
+    A corner is where two infinite lines cross, so it lies exactly on both of them
+    by construction. What can differ is whether each line's *paint* reaches it -
+    the span its detected pixels covered - or the line had to be extended past its
+    end to get there.
+
+    Measured in court metres through this guess's own homography, so the
+    tolerance means the same at any resolution, zoom or distance from the camera.
+    """
+    far, near, left, right = boundary
+    to_court = np.linalg.inv(homography)
+    return tuple(
+        _metres_past_paint(corner, horizontal, to_court) <= _CORNER_PAINT_TOL_M
+        and _metres_past_paint(corner, vertical, to_court) <= _CORNER_PAINT_TOL_M
+        for corner, horizontal, vertical in zip(
+            corners, (far, far, near, near), (left, right, right, left)
+        )
+    )
+
+
+def _metres_past_paint(
+    point: tuple[float, float], line: Line, to_court: np.ndarray
+) -> float:
+    """How far beyond the end of `line`'s paint `point` is, in court metres, for a
+    point lying on the line. Zero when it is within the paint."""
+    start, end = np.array(line.extent, dtype=np.float64)
+    span = end - start
+    along = (np.asarray(point, dtype=np.float64) - start) @ span / max(span @ span, 1e-9)
+    if 0.0 <= along <= 1.0:
+        return 0.0
+    paint_end = start if along < 0 else end
+    in_court = cv2.perspectiveTransform(
+        np.array([[point, paint_end]], dtype=np.float64), to_court
+    )[0]
+    return float(np.hypot(*(in_court[0] - in_court[1])))
 
 
 def _describe_lines(lines: list[Line]) -> dict:

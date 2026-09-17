@@ -13,7 +13,8 @@ time. Everything else is per clip, under out/<clip>/:
 
     background/               the empty court, and the 40 frames it is a median of
     court_detection/          line mask, raw segments, merged lines, and the model
-                              drawn over the paint
+                              drawn over the paint - or, when two candidate courts
+                              explained the paint equally well, one picture each
     shuttle_detection/        the track, and the network's heatmaps beside the
                               frames they came from
     player_pose/              both players' joints, frame by frame. Drawn in
@@ -53,6 +54,7 @@ from court_detection import (
     CourtCalibrationError,
     create_line_mask_by_local_contrast,
     detect_line_segments_hough,
+    draw_boundary_candidate,
     draw_court_model_overlay,
     isolate_static_background_median,
     merge_collinear_segments,
@@ -255,8 +257,16 @@ def run_court(background, out_dir: str, row: dict) -> Court | None:
     Returns the court, or None when no set of four lines explained the others well
     enough to trust. That is a legitimate outcome rather than a crash, and it is
     recorded in the table.
+
+    Whenever several courts matched as many lines as the best - whether the corners
+    then chose between them or not - each is drawn. The other failures are a number
+    the table already carries, but a tie is a question about which courts were
+    confused for each other, and that only a picture answers.
     """
     os.makedirs(out_dir, exist_ok=True)
+    # Written only when there is a tie, so clear any left by a run that had one.
+    for stale in glob(f"{out_dir}/tied_candidate_*.png"):
+        os.remove(stale)
 
     mask = create_line_mask_by_local_contrast(background)
     cv2.imwrite(f"{out_dir}/mask.png", mask)
@@ -284,7 +294,11 @@ def run_court(background, out_dir: str, row: dict) -> Court | None:
     except CourtCalibrationError as error:
         row["court_ok"] = 0
         row["error"] = f"court: {error}"
+        write_tied_candidates(background, error.candidates, out_dir, decided=False)
         return None
+
+    if court.tied_candidates:
+        write_tied_candidates(background, court.tied_candidates, out_dir, decided=True)
 
     overlay = draw_court_model_overlay(background, court)
     cv2.imwrite(f"{out_dir}/court.png", overlay)
@@ -296,6 +310,29 @@ def run_court(background, out_dir: str, row: dict) -> Court | None:
     row["court_score"] = round(court.score, 3)
     row["court_runner_up"] = round(court.runner_up_score, 3)
     return court
+
+
+def write_tied_candidates(background, candidates, out_dir: str, decided: bool):
+    """One picture per court that matched as many lines as the best.
+
+    When the corners decided between them, the first is the court that was chosen.
+    How many tied belongs in the error or the table, not the captions: only the first
+    few are drawn, so a total written here would be wrong exactly when it mattered.
+    """
+    for i, candidate in enumerate(candidates, start=1):
+        if not decided:
+            verdict = "undecided"
+        else:
+            verdict = "CHOSEN" if i == 1 else "not chosen"
+        cv2.imwrite(
+            f"{out_dir}/tied_candidate_{i}.png",
+            draw_boundary_candidate(
+                background,
+                candidate,
+                f"candidate {i}: lines {candidate.score:.3f}, "
+                f"{sum(candidate.corner_on_paint)} of 4 corners on paint - {verdict}",
+            ),
+        )
 
 
 def run_shuttle(frames, background, fps: float, out_dir: str, row: dict):

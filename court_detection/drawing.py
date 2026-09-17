@@ -21,6 +21,7 @@ _POINTS_PER_LINE = 60
 YELLOW = (0, 255, 255)
 MAGENTA = (255, 0, 255)
 RED = (0, 0, 255)
+CYAN = (255, 255, 0)
 
 
 def _project(homography: np.ndarray, axis: str, value: float,
@@ -85,6 +86,42 @@ def draw_court_model_overlay(background: np.ndarray, court: Court) -> np.ndarray
                 (18, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.6, YELLOW, 2)
     cv2.putText(overlay, "off the court plane, so this homography cannot place it.",
                 (18, 74), cv2.FONT_HERSHEY_SIMPLEX, 0.6, YELLOW, 2)
+    return overlay
+
+
+def draw_boundary_candidate(
+    background: np.ndarray, court: Court, label: str
+) -> np.ndarray:
+    """One candidate boundary, with the four detected lines it was built from.
+
+    For when the search cannot choose. draw_court_model_overlay alone cannot explain
+    a tie, because the thing the tied candidates have in common is that they all sit
+    on the paint - that is what tied them. What separates them is which four of the
+    detected lines each one picked as the boundary, so those are drawn in cyan, and
+    only along the span where each line actually has pixels behind it rather than
+    along its infinite extension. A candidate built on something that is not a court
+    line shows up as cyan lying somewhere there is no white paint.
+
+    A corner that is not on the paint of both its lines - where a line had to be
+    extended past the end of its paint to reach it - is ringed. Those rings are what
+    the search counts to break a tie, so the picture shows the tie-break's evidence
+    rather than just its result.
+
+    Cyan because the other three colours in this picture are taken: magenta is the
+    predicted paint, red the corners, yellow the net's foot.
+    """
+    overlay = draw_court_model_overlay(background, court)
+    for name, line in zip(("far", "near", "left", "right"), court.boundary_lines):
+        (x1, y1), (x2, y2) = line.extent
+        cv2.line(overlay, (round(x1), round(y1)), (round(x2), round(y2)), CYAN, 2)
+        cv2.putText(overlay, name, (round((x1 + x2) / 2) + 8, round((y1 + y2) / 2)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, CYAN, 2)
+    for (x, y), on_paint in zip(court.corners, court.corner_on_paint):
+        if not on_paint:
+            cv2.circle(overlay, (round(x), round(y)), 16, CYAN, 2)
+    cv2.putText(overlay, "cyan = the four detected lines chosen, ringed = corner off their paint",
+                (18, 98), cv2.FONT_HERSHEY_SIMPLEX, 0.6, CYAN, 2)
+    cv2.putText(overlay, label, (18, 122), cv2.FONT_HERSHEY_SIMPLEX, 0.6, CYAN, 2)
     return overlay
 
 
