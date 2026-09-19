@@ -104,8 +104,16 @@ ATTRIBUTION_RADIUS_FRAMES = 2
 #        0.95        5         86.3%          99.1%
 #        0.99        4         79.2%          99.7%
 #
-# 0.95 over three frames: both numbers above 95, and nothing else in the table beats
-# it on one without giving up more on the other.
+# On that data 0.95 over three frames was the pick: both numbers above 95, and nothing
+# else in the table beats it on one without giving up more on the other.
+#
+# Lowered to 0.90 on this project's own labelled clips, where the joints come from a
+# pose detector rather than by hand - 8 clips, 94 hits, a hit counted as found within
+# 4 frames of the label (evaluate/evaluate_hits.py). The trade measured there: 87 hits found
+# against 86 at 0.95, and 17 claims matching no hit against 10. Of the 9 new unmatched
+# claims, 3 fall before the serve and the rest 3-7 frames from a real hit or the
+# landing. It also did not move claims earlier: at both values most found hits sit 2
+# frames after the labelled impact.
 #
 # The run length earns its place. At a fixed 0.80, requiring four frames instead of
 # one lifts the share of real claims from 76% to 93% and costs under two points of
@@ -114,7 +122,7 @@ ATTRIBUTION_RADIUS_FRAMES = 2
 # doubt is what noise looks like.
 #
 # Measured on hand-annotated joints and shuttle, so treat these as the ceiling.
-MODEL_HIT_THRESHOLD = 0.95
+MODEL_HIT_THRESHOLD = 0.90
 MODEL_HIT_MIN_RUN_FRAMES = 3
 
 

@@ -8,7 +8,8 @@ player_pose, hit_detection, hit_attribution and outcome_prediction, and nothing
 imports it - so a choice made for the demo cannot change a stage's own pictures.
 
     drawing       the frame: court, players, the shuttle on its flight, the banner
-    diagnostics   the panel in the corner holding every number the frame lost
+    diagnostics   the panel in the corner holding every number the frame lost, and
+                  the hand labels beside what each hit detector claimed
 
 Neither reads or writes files.
 """
@@ -33,9 +34,11 @@ from .drawing import (
     flight_colours,
 )
 from .diagnostics import (
+    HIT_ROW_HOLD_FRAMES,
     PANEL_TOP_FRACTION,
     diagnostic_rows,
     draw_diagnostic_panel,
+    hit_timelines,
     model_by_frame,
     motion_by_frame,
 )
@@ -58,9 +61,11 @@ __all__ = [
     "draw_shuttle",
     "draw_verdict",
     "flight_colours",
+    "HIT_ROW_HOLD_FRAMES",
     "PANEL_TOP_FRACTION",
     "diagnostic_rows",
     "draw_diagnostic_panel",
+    "hit_timelines",
     "model_by_frame",
     "motion_by_frame",
 ]

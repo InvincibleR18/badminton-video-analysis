@@ -79,6 +79,7 @@ from demo_drawing import (
     diagnostic_rows,
     draw_diagnostic_panel,
     flight_colours,
+    hit_timelines,
     model_by_frame,
     motion_by_frame,
 )
@@ -121,8 +122,10 @@ from shuttle_detection import (
     frame_beside_heatmap,
 )
 from utils import (
+    rally_labels_path,
     read_all_frames,
     read_player_poses,
+    read_rally_labels,
     read_shuttle_track,
     sample_frames,
     write_player_poses,
@@ -654,8 +657,8 @@ def run_outcome(frames, track, events, landing, verdicts, court, out_dir: str,
 
 
 def write_demo_video(frames, fps: float, track, court, players, events, landing,
-                     verdicts, probs, claim_frames, call, outcome, no_call: str,
-                     path: str) -> None:
+                     verdicts, model_hits, probs, claim_frames, call, outcome,
+                     no_call: str, marks, path: str) -> None:
     """The clip's one video: the play, with everything the pipeline found drawn on it.
 
     Whatever the stages found is drawn and whatever they did not is left out, so a clip
@@ -663,7 +666,11 @@ def write_demo_video(frames, fps: float, track, court, players, events, landing,
     which is exactly the clip worth watching. Only the shuttle track is required: every
     frame is built around it, and it is what the diagnostic panel's first row reads.
 
-    court, players, verdicts and probs are None when their stage did not run, events is
+    marks are the clip's hand labels, or None when it has none. They are drawn in the
+    diagnostic panel beside what the pipeline found and nowhere else.
+
+    court, players, verdicts, model_hits and probs are None when their stage did not
+    run, events is
     empty and landing None when no hit was found, and call and outcome are None when
     there is no answer - with no_call saying why, which is what the video then ends on.
     """
@@ -686,6 +693,7 @@ def write_demo_video(frames, fps: float, track, court, players, events, landing,
     motion = motion_by_frame(measure_motion_change(track, fps, width, height))
     model = {} if probs is None else model_by_frame(probs, claim_frames)
     event_frames = {e.frame for e in events}
+    hits = hit_timelines(marks, events, verdicts, landing, model_hits)
 
     def compose(index: int, show_verdict: bool):
         # The shuttle, and the flight behind it, are held at the landing from the
@@ -700,8 +708,8 @@ def write_demo_video(frames, fps: float, track, court, players, events, landing,
         )
         if SHOW_DIAGNOSTICS:
             draw_diagnostic_panel(image, diagnostic_rows(
-                index, track, poses_by_frame.get(index), motion, model, event_frames),
-                frame=index)
+                index, track, poses_by_frame.get(index), motion, model, event_frames,
+                hits), frame=index)
         return image
 
     writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps,
@@ -716,6 +724,28 @@ def write_demo_video(frames, fps: float, track, court, players, events, landing,
     for _ in range(round(END_HOLD_SECONDS * fps)):
         writer.write(closing)
     writer.release()
+
+
+def read_labels_for_panel(video_path: str, n_frames: int, row: dict) -> list[dict] | None:
+    """The clip's hand labels, for drawing in the demo video's diagnostic panel only.
+
+    No stage reads them - they are there so what the pipeline found can be checked by
+    eye against what really happened, at the frame it happened. None when the clip has
+    no label file, or when the file was made on a copy of the clip with a different
+    number of frames, where every frame number in it could point at another picture.
+    """
+    try:
+        path = rally_labels_path(video_path)
+    except ValueError:      # not in a video folder, so it cannot have labels
+        return None
+    if not os.path.exists(path):
+        return None
+    labels = read_rally_labels(path)
+    if labels["frames"] != n_frames:
+        row["error"] = (row["error"] + " | " if row["error"] else "") + \
+            f"labels: made on {labels['frames']} frames, clip has {n_frames}; not drawn"
+        return None
+    return labels["marks"]
 
 
 def write_merged_lines_csv(path: str, merged) -> None:
@@ -867,10 +897,10 @@ def process_clip(video_path: str) -> dict:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
             f"hits: {traceback.format_exc(limit=1).strip()}"
 
-    verdicts = probs = claim_frames = None
+    verdicts = model_hits = probs = claim_frames = None
     if players is not None and court is not None and hits_ok:
         try:
-            verdicts, _, probs, claim_frames = run_attribution(
+            verdicts, model_hits, probs, claim_frames = run_attribution(
                 track, players, events, width, height,
                 f"{out_dir}/hit_attribution", row)
         except Exception:
@@ -901,7 +931,8 @@ def process_clip(video_path: str) -> dict:
 
     try:
         write_demo_video(frames, fps, track, court, players, events, landing, verdicts,
-                         probs, claim_frames, call, outcome, no_call,
+                         model_hits, probs, claim_frames, call, outcome, no_call,
+                         read_labels_for_panel(video_path, len(frames), row),
                          demo_video_path(row["clip"]))
     except Exception:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \

@@ -5,8 +5,13 @@ that used to sit on top of it comes here instead, in a translucent box in the
 top-right. Nothing is thrown away, it is moved, and one constant in run_pipeline.py takes
 the box away entirely.
 
-Four rows, one per thing the clean view stopped showing, each labelled with the model
-or rule that produced it:
+The rows, top to bottom. First what was marked by hand:
+
+    label       what was marked at this frame - serve, hit, net or landing, and the
+                player. Only when the clip has a label file.
+
+Then four rows, one per thing the clean view stopped showing, each labelled with the
+model or rule that produced it:
 
     shuttle     TrackNetV3's confidence in this frame. This row is why the marker
                 disappears: the demo hides the shuttle below 0.1 and the number
@@ -20,6 +25,18 @@ or rule that produced it:
     poses       HRNet's mean joint score per player, and whether the pose is a real
                 measurement or the last one carried forward.
 
+Last, the two hit detectors, so a claim in evaluate/evaluate_hits.py can be checked by eye
+against the label at the frame it is about:
+
+    motion hit  a hit our motion rule reports, with the player the model attributes it
+                to, or the landing - its last hit.
+    model hit   a hit the model claims on its own: a run of frames above its threshold,
+                reported at the run's first frame.
+
+The label and both hit rows show what happened and at which frame, for
+HIT_ROW_HOLD_FRAMES frames from that frame, in yellow on the frame itself. These are
+exactly the frames the evaluation scores.
+
 Takes data and an image, returns nothing and draws in place; writing files is the
 runner's job (GUIDELINES 1).
 """
@@ -29,8 +46,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from hit_attribution import FAR_HIT, NEAR_HIT, NO_HIT
-from hit_detection import MotionMeasurement, WHITE, YELLOW
+from hit_attribution import FAR_HIT, NEAR_HIT, NO_HIT, HitAttribution
+from hit_detection import Event, MotionMeasurement, WHITE, YELLOW
 from player_pose import PlayerPoses
 from shuttle_detection import ShuttlePeak
 
@@ -55,7 +72,7 @@ from .drawing import DEMO_MIN_SHUTTLE_CONFIDENCE
 # reserved and blank except at hits, and putting them there took 240 units off the
 # longest row for nothing.
 PANEL_FONT_SCALE = 0.62
-_LABEL_COLUMN_TEXT = "model    "
+_LABEL_COLUMN_TEXT = "motion hit  "
 _WIDEST_VALUES = (
     "conf 0.99   not drawn",
     "turn 180  speed 100%  rise yes",
@@ -63,6 +80,11 @@ _WIDEST_VALUES = (
     "near 0.01  far 0.91  nohit 0.08",
     "near 0.83 carried  far 0.90 carried",
 )
+
+# How many frames a label or hit stays in its row, counting the frame it is about. Few,
+# so a row has cleared well before the next hit, and what is showing is always the hit
+# just passed rather than one from earlier in the flight.
+HIT_ROW_HOLD_FRAMES = 4
 
 # How much of the play shows through the box. Enough to read the text over, little
 # enough that a player standing in that corner is still visible under it.
@@ -93,6 +115,48 @@ def model_by_frame(probs: np.ndarray, claim_frames: np.ndarray) -> dict[int, np.
     than present as zeros - which would read as a confident "no hit".
     """
     return {int(frame): probs[i] for i, frame in enumerate(claim_frames)}
+
+
+def hit_timelines(marks: list[dict] | None, events: list[Event],
+                  verdicts: list[HitAttribution] | None, landing: Event | None,
+                  model_hits: list[HitAttribution] | None) -> dict[str, list | None]:
+    """What the label, the motion rule and the model each say, as (frame, text) in
+    frame order, keyed by the row that shows it.
+
+    None means there is nothing to compare against - no label file, or no model output
+    because the clip had no poses - which the row says, rather than looking like a
+    clip where nothing was found.
+
+    The motion rule's player is the model's verdict at that frame, the same one the
+    evaluation scores. verdicts are in the same order as events.
+    """
+    label = None if marks is None else [
+        (m["frame"], f"{m['kind']} {m['player']}" if "player" in m else m["kind"])
+        for m in sorted(marks, key=lambda m: m["frame"])
+    ]
+    motion = []
+    for i, event in enumerate(events):
+        if landing is not None and event == landing:
+            motion.append((event.frame, "landing"))
+        else:
+            motion.append((event.frame,
+                           "hit" if verdicts is None else f"hit {verdicts[i].label}"))
+    model = None if model_hits is None else [(h.frame, f"hit {h.label}")
+                                             for h in model_hits]
+    return {"label": label, "motion hit": motion, "model hit": model}
+
+
+def _hit_row(name: str, timeline: list | None, index: int) -> tuple[str, str, tuple]:
+    """One of the comparison rows at this frame: the latest entry no older than
+    HIT_ROW_HOLD_FRAMES, with its frame number."""
+    if timeline is None:
+        return name, "no label file" if name == "label" else "not available", GREY
+    shown = [(frame, text) for frame, text in timeline
+             if frame <= index < frame + HIT_ROW_HOLD_FRAMES]
+    if not shown:
+        return name, "-", GREY
+    frame, text = shown[-1]
+    return name, f"{text}  @{frame}", YELLOW if frame == index else WHITE
 
 
 def _shuttle_row(peak: ShuttlePeak) -> tuple[str, str, tuple]:
@@ -164,18 +228,24 @@ def diagnostic_rows(index: int, track: list[ShuttlePeak],
                     players: PlayerPoses | None,
                     motion: dict[int, MotionMeasurement],
                     model: dict[int, np.ndarray],
-                    event_frames: set[int]) -> list[tuple[str, str, tuple]]:
+                    event_frames: set[int],
+                    hits: dict[str, list | None]) -> list[tuple[str, str, tuple]]:
     """The panel's contents for one frame: (label, value, colour) per line.
+
+    hits comes from hit_timelines.
 
     A row is always present even when its stage has nothing to say at this frame - it
     carries a phrase saying so, or is blank - so the box holds one size for the whole
     video. A box that resizes draws the eye to the corner exactly when the play is
     what matters.
     """
-    rows = [_shuttle_row(track[index])]
+    rows = [_hit_row("label", hits["label"], index)]
+    rows.append(_shuttle_row(track[index]))
     rows += _motion_rows(motion.get(index), index in event_frames)
     rows.append(_model_row(model.get(index)))
     rows.append(_poses_row(players))
+    rows.append(_hit_row("motion hit", hits["motion hit"], index))
+    rows.append(_hit_row("model hit", hits["model hit"], index))
     return rows
 
 
