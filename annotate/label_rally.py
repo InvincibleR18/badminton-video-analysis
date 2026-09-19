@@ -1,6 +1,6 @@
 """Label a rally by hand, so the pipeline's answers can be checked against it.
 
-    venv/bin/python label_rally.py dataset/TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4
+    venv/bin/python -m annotate.label_rally dataset/TrackNetV2_dataset/Professional/match1/video/1_01_00.mp4
 
 A window plays the clip. Each marking key marks the frame on screen at that moment:
 
@@ -33,13 +33,23 @@ hit, so it needs no key of its own. A rally ends once, so it has at most one net
 and one landing: pressing t or l on a new frame moves that mark there rather than
 adding a second one.
 
-After q the terminal asks how the rally ended and who won. Correct means the last shot
-came down inside the opponent's court; fault means it went out or into the net.
+FINISHING. q does not close the window straight away. The strip above the video asks
+two questions, one key each:
+
+    How did the rally end?   c correct   f fault
+    Who won?                 n near     f far
+
+Correct means the last shot came down inside the opponent's court; fault means it went
+out or into the net. On a clip labelled before, Enter keeps the previous answer.
+
+Then the labels are checked for things that cannot all be true - most likely a wrong
+key. If there are none the window closes. If there are, they are listed in the strip:
+q closes anyway, any other key goes back to marking to fix them, and the next q asks
+the questions again with Enter keeping the answers just given.
 
 WHERE IT SAVES. In a labels folder beside the clip's video folder, one file per clip -
-see rally_labels_path. The file is rewritten after every change, so closing the
-window early loses nothing. Opening a clip that already has labels loads them for
-correcting, and the questions offer the previous answers.
+see rally_labels_path. The file is rewritten after every change and every answer, so
+closing the window early loses nothing.
 
 WHY FRAMES ARE COUNTED THIS WAY. The pipeline numbers frames by reading the video from
 its first frame and counting, and a label can only be checked against it if frame 296
@@ -47,7 +57,9 @@ here is the same picture as frame 296 there. So this reads the clip with the sam
 function, start to finish, and never jumps to a time: jumping by time can land on a
 neighbouring frame without saying so.
 
-The pipeline never reads these files. Only the comparison against them does.
+No stage of the pipeline reads these files, so no answer it gives can depend on them.
+They are read by evaluate/evaluate_hits.py, which scores the pipeline against them, and drawn in
+the demo video's diagnostic panel beside what the pipeline found.
 """
 
 from __future__ import annotations
@@ -70,12 +82,27 @@ SLIDER = "frame"
 # arrow keys do not, each operating system uses its own, so macOS, Linux and Windows
 # are all listed. Only waitKeyEx reports these in full - waitKey keeps the last 8 bits,
 # which turns the macOS left arrow into 2.
-# Assumption: these are the published values; not yet confirmed by a real key press.
 LEFT_ARROW = {63234, 65361, 2424832}     # macOS, Linux, Windows
 RIGHT_ARROW = {63235, 65363, 2555904}
 
+# Return is 13 on macOS and Windows, and can arrive as 10 on Linux.
+# Assumption: the macOS value is the standard one; not yet confirmed by a real press.
+ENTER = {13, 10}
+
 # What each marking key records on the frame on screen.
 MARK_KEYS = {"n": "near", "f": "far", "t": "net", "l": "landing"}
+
+# The keys that answer each finishing question. f means fault in the first and far in
+# the second: only one question is on screen at a time, and n and f already mean near
+# and far while marking.
+ANSWER_KEYS = {
+    "result": {"c": "correct", "f": "fault"},
+    "winner": {"n": "near", "f": "far"},
+}
+QUESTIONS = {
+    "result": "How did the rally end?   c correct   f fault",
+    "winner": "Who won?   n near   f far",
+}
 
 # A rally ends once: these can be on one frame each, and marking one again moves it.
 ONE_PER_RALLY = {"net", "landing"}
@@ -85,12 +112,20 @@ ONE_PER_RALLY = {"net", "landing"}
 MARK_COLOUR = {"near": NEAR_COLOUR, "far": FAR_COLOUR, "net": YELLOW, "landing": ORANGE}
 WHITE = (255, 255, 255)
 GREY = (160, 160, 160)
+RED = (80, 80, 255)
 PANEL = (30, 30, 30)
+
+KEYS_REMINDER = ("space play/pause   left/right step   n near hit   f far hit   "
+                 "t net hit   l landing   x remove   q finish")
 
 # Text size as a fraction of the frame's width, so the panel reads the same on a clip
 # of any size. At 1280 wide this is a font scale of 0.8.
 TEXT_SCALE_PER_WIDTH = 0.8 / 1280
 FONT = cv2.FONT_HERSHEY_SIMPLEX
+
+# How much smaller the key reminder is: it is read once, and at full size it is wider
+# than the frame.
+SMALL = 0.75
 
 # Rows of marks the panel always has room for. Fixed so the window does not change
 # size every time a row fills up; a longer rally grows it past this.
@@ -132,7 +167,7 @@ def describe(entry: dict) -> str:
 def label_warnings(entries: list[dict], result: str | None, winner: str | None) -> list[str]:
     """Things in a finished label that cannot all be true, most likely a wrong key.
 
-    Printed, not enforced: a rally can genuinely break a rule (a double hit is two hits
+    Shown, not enforced: a rally can genuinely break a rule (a double hit is two hits
     by one player), and refusing to save would lose the labelling.
     """
     warnings = []
@@ -168,11 +203,44 @@ def label_warnings(entries: list[dict], result: str | None, winner: str | None) 
     return warnings
 
 
-def compose_view(image: np.ndarray, shown: int, last: int, marks: dict[int, str],
-                 playing: bool) -> np.ndarray:
-    """The frame with a panel above it: frame number, the keys, and every mark so far.
+def step_message(step: str, labels: dict, warnings: list[str]) -> list[tuple]:
+    """What the strip says under the frame number at each step, as (text, colour,
+    size) lines: the keys while marking, then a question, then any warnings."""
+    if step == "marking":
+        return [(KEYS_REMINDER, GREY, SMALL)]
+    if step in QUESTIONS:
+        previous = labels[step]
+        keep = f"   Enter keeps {previous}" if previous else ""
+        return [(QUESTIONS[step] + keep, WHITE, 1.0)]
+    return ([(warning, RED, 1.0) for warning in warnings]
+            + [("q close anyway   any other key: back to marking", GREY, SMALL)])
 
-    The panel sits above the picture rather than over it, so no mark ever hides the
+
+def _wrap(text: str, scale: float, thickness: int, width: int) -> list[str]:
+    """Split text into lines no wider than width, breaking between words.
+
+    Text that already fits comes back untouched: rebuilding it word by word would
+    collapse the wide gaps that separate the options in a question.
+    """
+    if cv2.getTextSize(text, FONT, scale, thickness)[0][0] <= width:
+        return [text]
+    lines, line = [], ""
+    for word in text.split():
+        candidate = f"{line} {word}".strip()
+        if line and cv2.getTextSize(candidate, FONT, scale, thickness)[0][0] > width:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    return lines + [line] if line else lines
+
+
+def compose_view(image: np.ndarray, shown: int, last: int, marks: dict[int, str],
+                 labels: dict, playing: bool, message: list[tuple]) -> np.ndarray:
+    """The frame with a strip above it: frame number, the message for this step (keys,
+    a question or warnings), and every mark so far.
+
+    The strip sits above the picture rather than over it, so no mark ever hides the
     shuttle it is about. The mark on the frame on screen is boxed - it is the one x
     would remove.
     """
@@ -186,13 +254,18 @@ def compose_view(image: np.ndarray, shown: int, last: int, marks: dict[int, str]
     entries = marks_to_file(marks)
     on_screen = next((e for e in entries if e["frame"] == shown), None)
 
+    # Each row is (size, pieces), and each piece (text, colour, boxed).
     status = [(f"frame {shown} / {last}", WHITE, False),
               ("playing" if playing else "paused", GREY, False)]
     if on_screen:
         status.append((f"this frame: {describe(on_screen)}",
                        MARK_COLOUR[marks[shown]], False))
-    keys = [("space play/pause   left/right step   n near hit   f far hit   "
-             "t net hit   l landing   x remove   q finish", GREY, False)]
+    if labels["result"] and labels["winner"]:
+        status.append((f"{labels['result']}, {labels['winner']} won", WHITE, False))
+    rows = [(1.0, status)]
+    for text, colour, size in message:
+        for line in _wrap(text, scale * size, thickness, width - 2 * margin):
+            rows.append((size, [(line, colour, False)]))
 
     # Lay the marks out left to right, starting a new row when the next one would run
     # off the right edge.
@@ -208,19 +281,17 @@ def compose_view(image: np.ndarray, shown: int, last: int, marks: dict[int, str]
     if row:
         mark_rows.append(row)
     mark_rows += [[]] * (MIN_MARK_ROWS - len(mark_rows))
+    rows += [(1.0, pieces) for pieces in mark_rows]
 
-    rows = [status, keys] + mark_rows
     panel = np.full((len(rows) * line_height + margin, width, 3), PANEL, dtype=np.uint8)
-    for index, row in enumerate(rows):
+    for index, (size, pieces) in enumerate(rows):
         baseline = margin + (index + 1) * line_height - round(12 * scale)
-        # The key reminder is smaller: it is read once, and at full size it is wider
-        # than the frame.
-        row_scale = scale * 0.75 if row is keys else scale
         x = margin
-        for text, colour, boxed in row:
-            (text_width, text_height), _ = cv2.getTextSize(text, FONT, row_scale, thickness)
-            cv2.putText(panel, text, (x, baseline), FONT, row_scale, colour, thickness,
-                        cv2.LINE_AA)
+        for text, colour, boxed in pieces:
+            (text_width, text_height), _ = cv2.getTextSize(text, FONT, scale * size,
+                                                           thickness)
+            cv2.putText(panel, text, (x, baseline), FONT, scale * size, colour,
+                        thickness, cv2.LINE_AA)
             if boxed:
                 pad = round(6 * scale)
                 cv2.rectangle(panel, (x - pad, baseline - text_height - pad),
@@ -241,14 +312,19 @@ def window_closed() -> bool:
         return True
 
 
-def mark_frames(frames: list[np.ndarray], fps: float, marks: dict[int, str],
-                save) -> None:
-    """Play the clip and turn key presses into marks until q or the window closes.
+def label_in_window(frames: list[np.ndarray], fps: float, marks: dict[int, str],
+                    labels: dict, save) -> None:
+    """Play the clip and turn key presses into marks, then ask how the rally ended and
+    who won, all in the window, until the labels are finished or the window is closed.
 
-    Edits marks in place and calls save after every change.
+    Edits marks and labels in place and calls save after every change. The window goes
+    through steps: marking, then the result and winner questions, then warnings if
+    there are any, from which any key but q goes back to marking.
     """
     last = len(frames) - 1
     state = {"frame": 0, "playing": False}
+    step = "marking"
+    warnings: list[str] = []
 
     def on_slider(position):
         state["frame"] = position
@@ -259,8 +335,9 @@ def mark_frames(frames: list[np.ndarray], fps: float, marks: dict[int, str],
     while True:
         shown = state["frame"]
         started = time.monotonic()
-        cv2.imshow(WINDOW, compose_view(frames[shown], shown, last, marks,
-                                        state["playing"]))
+        cv2.imshow(WINDOW, compose_view(frames[shown], shown, last, marks, labels,
+                                        state["playing"],
+                                        step_message(step, labels, warnings)))
         cv2.setTrackbarPos(SLIDER, WINDOW, shown)
 
         # While playing, wait out the rest of this frame's time so the clip plays at
@@ -275,8 +352,37 @@ def mark_frames(frames: list[np.ndarray], fps: float, marks: dict[int, str],
             break
         letter = chr(key).lower() if 0 <= key < 256 else None
 
+        if step in ANSWER_KEYS:
+            answers = ANSWER_KEYS[step]
+            if letter in answers:
+                labels[step] = answers[letter]
+                save()
+            elif not (key in ENTER and labels[step]):
+                continue
+            if step == "result":
+                step = "winner"
+                continue
+            warnings = label_warnings(marks_to_file(marks), labels["result"],
+                                      labels["winner"])
+            if not warnings:
+                break
+            step = "warnings"
+            continue
+
+        if step == "warnings":
+            if letter == "q":
+                break
+            if key != -1:
+                step = "marking"
+            continue
+
+        # Marking.
         if letter == "q":
-            break
+            if not marks:
+                break
+            state["playing"] = False
+            step = "result"
+            continue
         if letter == " ":
             # Play from the start again when already at the end, as a video player does.
             if not state["playing"] and shown == last:
@@ -285,8 +391,8 @@ def mark_frames(frames: list[np.ndarray], fps: float, marks: dict[int, str],
             continue
         if key in LEFT_ARROW or key in RIGHT_ARROW:
             state["playing"] = False
-            step = -1 if key in LEFT_ARROW else 1
-            state["frame"] = min(last, max(0, shown + step))
+            move = -1 if key in LEFT_ARROW else 1
+            state["frame"] = min(last, max(0, shown + move))
             continue
 
         if letter in MARK_KEYS:
@@ -313,22 +419,9 @@ def mark_frames(frames: list[np.ndarray], fps: float, marks: dict[int, str],
         cv2.waitKeyEx(10)
 
 
-def ask(question: str, answers: dict[str, str], previous: str | None) -> str:
-    """Ask in the terminal until one of the answers comes back. Enter keeps the
-    previous answer when there is one."""
-    keep = f" (Enter keeps {previous})" if previous else ""
-    while True:
-        reply = input(f"{question}{keep}: ").strip().lower()
-        if not reply and previous:
-            return previous
-        if reply in answers:
-            return answers[reply]
-        print(f"  answer {' or '.join(dict.fromkeys(answers.values()))}")
-
-
 def main():
     if len(sys.argv) != 2:
-        sys.exit("usage: venv/bin/python label_rally.py <path to the clip's .mp4>")
+        sys.exit("usage: venv/bin/python -m annotate.label_rally <path to the clip's .mp4>")
     video_path = sys.argv[1]
     path = rally_labels_path(video_path)
 
@@ -353,25 +446,17 @@ def main():
         labels["marks"] = marks_to_file(marks)
         write_rally_labels(path, labels)
 
-    mark_frames(frames, fps, marks, save)
+    label_in_window(frames, fps, marks, labels, save)
 
-    if not marks:
-        print("no marks" + (f"; {path} now holds none" if os.path.exists(path) else
-                            ", nothing saved"))
+    # A record in the terminal of what was saved; everything here was already shown
+    # in the window.
+    if not os.path.exists(path):
+        print("no marks, nothing saved")
         return
-
-    labels["result"] = ask("Did the rally end correct or fault? [c/f]",
-                           {"c": "correct", "correct": "correct",
-                            "f": "fault", "fault": "fault"}, labels["result"])
-    labels["winner"] = ask("Who won, near or far? [n/f]",
-                           {"n": "near", "near": "near", "f": "far", "far": "far"},
-                           labels["winner"])
-    save()
-
-    print(f"\nsaved {path}")
+    print(f"saved {path}")
     for entry in labels["marks"]:
         print(f"  {describe(entry)}")
-    print(f"  {labels['result']}, {labels['winner']} won")
+    print(f"  result {labels['result']}, winner {labels['winner']}")
     for warning in label_warnings(labels["marks"], labels["result"], labels["winner"]):
         print(f"WARNING: {warning}")
 
