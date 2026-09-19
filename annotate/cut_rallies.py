@@ -7,8 +7,8 @@ who won this rally - so it wants one rally per file. This is the step in between
 
     space        play / pause
     left, right  one frame back / forward
-    a, d         one second back / forward
-    z, c         ten seconds back / forward
+    a, d         ten frames back / forward
+    z, c         a hundred frames back / forward
     s            the rally starts on this frame
     e            the rally ends on this frame
     x            remove the mark on this frame
@@ -56,7 +56,7 @@ LEFT_ARROW = {63234, 65361, 2424832}     # macOS, Linux, Windows
 RIGHT_ARROW = {63235, 65363, 2555904}
 
 MARK_KEYS = {"s": "start", "e": "end"}
-STEP_KEYS = {"a": -1, "d": 1, "z": -10, "c": 10}   # in seconds
+STEP_KEYS = {"a": -10, "d": 10, "z": -100, "c": 100}   # in frames
 
 START_COLOUR = (120, 255, 120)
 END_COLOUR = (120, 120, 255)
@@ -65,8 +65,13 @@ WHITE = (255, 255, 255)
 GREY = (160, 160, 160)
 PANEL = (30, 30, 30)
 
-KEYS_REMINDER = ("space play/pause   left/right 1 frame   a/d 1 sec   z/c 10 sec   "
-                 "s rally start   e rally end   x remove   q finish")
+# Two lines - moving on one, marking on the other. All of it on one line runs off
+# the side of the frame: the text is sized as a fraction of the width, so a longer
+# line does not get more room by the video being bigger.
+KEYS_REMINDER = (
+    "space play/pause   left/right 1 frame   a/d 10 frames   z/c 100 frames",
+    "s rally start   e rally end   x remove   q finish",
+)
 
 TEXT_SCALE_PER_WIDTH = 0.8 / 1280
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -152,7 +157,7 @@ def compose_view(image: np.ndarray, shown: int, last: int, fps: float,
               ("playing" if playing else "paused", GREY)]
     if shown in marks:
         status.append((f"this frame: rally {marks[shown]}", MARK_COLOUR[marks[shown]]))
-    rows = [status, [(KEYS_REMINDER, GREY)]]
+    rows = [status] + [[(line, GREY)] for line in KEYS_REMINDER]
 
     counted = f"{len(rallies)} rall{'y' if len(rallies) == 1 else 'ies'} marked"
     rows.append([(counted, WHITE)]
@@ -238,7 +243,7 @@ def mark_in_window(frame_at, total: int, fps: float, marks: dict[int, str]) -> N
             continue
         if letter in STEP_KEYS:
             state["playing"] = False
-            state["frame"] = min(last, max(0, shown + round(STEP_KEYS[letter] * fps)))
+            state["frame"] = min(last, max(0, shown + STEP_KEYS[letter]))
             continue
 
         if letter in MARK_KEYS:
