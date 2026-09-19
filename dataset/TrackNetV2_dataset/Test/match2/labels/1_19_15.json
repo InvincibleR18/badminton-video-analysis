@@ -1,0 +1,31 @@
+{
+  "frames": 735,
+  "marks": [
+    {"frame": 53, "kind": "serve", "player": "far"},
+    {"frame": 77, "kind": "hit", "player": "near"},
+    {"frame": 94, "kind": "hit", "player": "far"},
+    {"frame": 114, "kind": "hit", "player": "near"},
+    {"frame": 139, "kind": "hit", "player": "far"},
+    {"frame": 167, "kind": "hit", "player": "near"},
+    {"frame": 194, "kind": "hit", "player": "far"},
+    {"frame": 248, "kind": "hit", "player": "near"},
+    {"frame": 261, "kind": "hit", "player": "far"},
+    {"frame": 288, "kind": "hit", "player": "near"},
+    {"frame": 310, "kind": "hit", "player": "far"},
+    {"frame": 349, "kind": "hit", "player": "near"},
+    {"frame": 376, "kind": "hit", "player": "far"},
+    {"frame": 407, "kind": "hit", "player": "near"},
+    {"frame": 424, "kind": "hit", "player": "far"},
+    {"frame": 451, "kind": "hit", "player": "near"},
+    {"frame": 481, "kind": "hit", "player": "far"},
+    {"frame": 508, "kind": "hit", "player": "near"},
+    {"frame": 537, "kind": "hit", "player": "far"},
+    {"frame": 586, "kind": "hit", "player": "near"},
+    {"frame": 606, "kind": "hit", "player": "far"},
+    {"frame": 636, "kind": "hit", "player": "near"},
+    {"frame": 665, "kind": "hit", "player": "far"},
+    {"frame": 678, "kind": "landing"}
+  ],
+  "result": "correct",
+  "winner": "far"
+}
