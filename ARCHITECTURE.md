@@ -5,9 +5,29 @@ approach; `GUIDELINES.md` is how to work on it; this is what currently exists.
 
 ## The shape of the whole thing
 
-One runner, [run_pipeline.py](run_pipeline.py), five packages, plus
-[utils.py](utils.py) for file I/O. The packages never read or write files — that is
-the runner's job (GUIDELINES, code guideline 1) — and they only import downwards:
+One pipeline runner, [run_pipeline.py](run_pipeline.py), five packages, plus
+[utils.py](utils.py) for file I/O, and two folders of tools run by hand:
+
+```
+annotate/   cut_rallies    a session video -> one video per rally
+            label_rally    a rally's hits and landing, marked by hand
+evaluate/   evaluate_hits  the pipeline's hits scored against those labels
+```
+
+Those are run as modules, because a script inside a folder cannot import the
+packages at the root any other way:
+
+```
+venv/bin/python -m annotate.cut_rallies <match video>
+venv/bin/python -m annotate.label_rally <clip.mp4>
+venv/bin/python -m evaluate.evaluate_hits
+venv/bin/python -m court_detection.diagnose_court <video> [frame]
+```
+
+The five packages hold the computation and, with one exception, never read or write
+files — that is the runner's job (GUIDELINES, code guideline 1). The exception is
+[diagnose_court.py](court_detection/diagnose_court.py), a hand tool kept with the
+stages it exercises rather than at the root. The packages import only downwards:
 
 ```
 court_detection   <- player_pose (needs the homography to know who is on court)
@@ -48,6 +68,7 @@ wrong.
 | [line_merging.py](court_detection/line_merging.py) | Collapses the many segments per painted line into one `Line`. Each segment becomes (normal angle, signed distance from image centre); segments agreeing within 2.5° and 1.2% of height group together, **and** must come within 6% of width of the cluster's existing span *measured along the line* — two patches of floor text on opposite sides of the court can be exactly collinear and would otherwise merge. Each survivor is re-fitted by least squares (`cv2.fitLine`) to mask pixels within 4px, which puts it at the centre of the painted stripe rather than wherever the Hough accumulator peaked. `coverage` records what fraction of the span is actually backed by pixels. |
 | [court_dimensions.py](court_detection/court_dimensions.py) | Pure facts, no image involved: 13.40 × 6.10 m to the outer edges, 40 mm lines. `BOUNDARY_CORNERS_M` is inset by half a line width because detected lines sit at stripe centres. `VERIFICATION_LINES` is the eight lines *not* used to build the homography. |
 | [find_court_boundary_lines.py](court_detection/find_court_boundary_lines.py) | The search. Splits lines into horizontal/vertical at 45°, then tries **every pair of horizontals × every pair of verticals**, intersects them into four corners, rejects non-convex or far-off-frame quads, and builds a homography with `cv2.getPerspectiveTransform`. Scores each by `_count_distinct_matches`: project the eight verification lines and count how many land on *different* detected lines (angle within 5°, midpoint within 6px, and within the detected line's real extent, not its infinite extension). Distinctness is the load-bearing part — scoring pixel hits alone let five degenerate hypotheses that squash the model into a pixel-dense area tie at a perfect score; distinct matching drops them to 0.125–0.375 while the real court stays at 1.0. **Ties on line score are broken by corners on paint**: the guess with the most corners lying within the painted span of both lines that meet there wins, measured in court metres through that guess's own homography with a tolerance of half a doubles alley (0.23 m). `test_match2` is why: two guesses each explain all eight lines. The green mat's edge sits one doubles alley outside each sideline, so a court stretched sideways onto the mat reads the real doubles sidelines as its own singles sidelines, and a sideways stretch leaves every horizontal line and the centre line where they were — no line threshold can separate them, since the only paint outside the singles sidelines is the doubles sidelines, which are the boundary and excluded from scoring. But to reach the mat edge, the baselines must be extended past their paint: three of that guess's four corners sit 0.44–0.47 m past it, against at most 0.045 m for every real corner whose paint was detected. It is a tie-break and not a rule every court must pass because a real corner's paint can go undetected — on `professional_match2` the far baseline runs under floor lettering against the net tape, and the true far-right corner sits 2.2 m past its detected paint. Corners are checked only for guesses at the current best line score, so the check adds no noticeable cost. Raises `CourtCalibrationError` if the best is under 0.80, still **ties** on both lines and corners (handing the tying candidates back for the runner to draw), or beats the runner-up by under 0.05. A court chosen by the corner tie-break carries its rivals in `Court.tied_candidates`, so the close call is drawn too. |
+| [diagnose_court.py](court_detection/diagnose_court.py) | The one thing here that reads and writes files, and the only way to run court detection without the rest of the pipeline. Takes one frame of any video — not the 40-frame median the pipeline uses, which exists to remove players a still court does not have — and writes a picture after every step, so a failure on an unfamiliar camera angle says which step broke rather than only that one did. |
 | [drawing.py](court_detection/drawing.py) | `draw_court_lines` (paint only, goes under play in the demo video) and `draw_court_model_overlay` (adds red corners, the yellow net foot, captions — the standalone calibration picture). `zoom_court_corners` magnifies each corner 4× because a 1px gap between prediction and paint is invisible at full scale. `draw_boundary_candidate` adds the four detected lines a candidate was built from, in cyan along their evidence span only, and rings any corner that is off its lines' paint — for a tie, where every candidate sits on the paint by definition and the choice of boundary lines, and where their paint stops, is the only thing that differs. The runner writes one per tied candidate as `tied_candidate_N.png`, whether or not the corners then decided. |
 
 **Known limitation** (`plan.md`, `issues.md` #2): when the net is close to the far
@@ -144,7 +165,7 @@ automatically detected joints, which is what their own detector-fed figure was.
 | --- | --- |
 | [features.py](hit_attribution/features.py) | 70 numbers per frame in *their* exact order and units: shuttle xy, then the near player's 17 joints, then the far player's, every value divided by frame width/height. A missing detection is written as literally `(0, 0)` — the code the model was taught to read as "not detected", so nothing here may interpolate over a gap. Shuttle below confidence 0.3 counts as missing; that floor was set by measuring how far the reported point *jumps* between frames (teleporting is confined below 0.2), which is independent of the model and of the confidence number itself. Windows are 14 frames and a window's answer is about its **last** frame (`WINDOW_OFFSET = 13`); an off-by-one here shifts every hit by up to half a second and still looks reasonable. |
 | [hit_classifier.py](hit_attribution/hit_classifier.py) | Their graph transcribed layer for layer — Dense(32) → GRU(32, sequences) → GRU(32) → Dropout(0.4) → Dense(3, softmax), 15,043 parameters. Runs on **tf-keras (Keras 2)**, not the Keras bundled with TF 2.20, because Keras 3 changed how variables are named inside a checkpoint. Deliberately not reimplemented in torch: Keras and torch order GRU gates differently, and a mismatch there produces confident nonsense rather than an error. `load_hit_classifier` calls `assert_existing_objects_matched`, because loading a mismatched checkpoint is not an error in TensorFlow — it silently leaves those layers at their random starting values. |
-| [attribution.py](hit_attribution/attribution.py) | Turns per-window probabilities into one verdict per hit *we already found*, so the trajectory signal and the model signal stay independent and disagreements are visible. Each hit picks its own anchor within band `(-1, +9)` — the frame most confident about a **specific player** (max of near, far), not most confident that something happened (near+far saturates at 1.0 across the whole response and so picks out its beginning; at the reference serve the model reads near 0.79 at frame 331 and far 0.86 at 335, and the far player served). Then averages ±2 frames and renormalises. **No confidence bar**, measured deliberately: a 0.8 bar lifts the share of answers that are correct from 88% to 92% but drops the share of hits answered at all from 94% to 79%, and the hit this pipeline exists to attribute is the last one of a rally, where "no opinion" is no answer. `detect_model_hits` runs the same model as an independent detector (≥0.95 sustained for ≥3 frames) so its own claims can be drawn beside ours. `alternation_breaks` reports consecutive same-player hits, which cannot happen, without correcting them. |
+| [attribution.py](hit_attribution/attribution.py) | Turns per-window probabilities into one verdict per hit *we already found*, so the trajectory signal and the model signal stay independent and disagreements are visible. Each hit picks its own anchor within band `(-1, +9)` — the frame most confident about a **specific player** (max of near, far), not most confident that something happened (near+far saturates at 1.0 across the whole response and so picks out its beginning; at the reference serve the model reads near 0.79 at frame 331 and far 0.86 at 335, and the far player served). Then averages ±2 frames and renormalises. **No confidence bar**, measured deliberately: a 0.8 bar lifts the share of answers that are correct from 88% to 92% but drops the share of hits answered at all from 94% to 79%, and the hit this pipeline exists to attribute is the last one of a rally, where "no opinion" is no answer. `detect_model_hits` runs the same model as an independent detector (≥0.90 sustained for ≥3 frames) so its own claims can be drawn beside ours. `alternation_breaks` reports consecutive same-player hits, which cannot happen, without correcting them. |
 | [drawing.py](hit_attribution/drawing.py) | Only the two player colours, which the winner banner names a player in. |
 
 **Measured caveat:** at the landing the model claims a player hit it about half the
@@ -266,22 +287,31 @@ a wrist placed a pixel or two differently is part of what that model learned to 
 
 ## 6. `test_arducam` — not part of the pipeline
 
-Bring-up rig for the global-shutter USB camera; imported by nothing. See
+The match camera; imported by nothing. See
 [test_arducam/README.md](test_arducam/README.md).
-[arducam.py](test_arducam/arducam.py) probes device indices for one offering
-1280×800 rather than trusting an index (AVFoundation renumbers devices mid-session,
-and an iPhone Continuity Camera took the other slot), forces `CAP_PROP_FPS` because
-auto-exposure otherwise stretches the shutter to ~93 ms and collapses delivery to
-10 fps, and centre-crops 16:10 to 16:9 rather than resizing — `heatmaps.py` scales
-every frame to 512×288, and squashing 1280×800 into that compresses the vertical axis
-11% more than the horizontal, a distortion TrackNet never saw in training.
-`live_view.py` records, `camera_check.py` gives a live Laplacian-variance focus score
-for setting the M12 lens by hand, `check_colour.py` proved the shipped sensor is the
-mono OV9281.
 
-**Open item:** the wide M12 lens bows straight lines outward, and `court_detection`
-assumes straight lines stay straight — this camera needs a one-time chessboard
-calibration before its footage can be used for court geometry.
+The camera is an **Arducam B0445** — Sony IMX296, colour, global shutter,
+1456×1088 at 60 fps — ordered September 2026 and not yet in hand. It connects by
+**MIPI CSI-2 ribbon cable and has no USB plug**, so it cannot be attached to the
+laptop: recording now needs a Raspberry Pi, driven by libcamera/Picamera2.
+
+Every script in the folder predates it and targets the **previous** camera, a
+monochrome OV9281 USB module opened through macOS AVFoundation. None of them can
+drive the B0445, and every resolution and frame rate in them is the old camera's.
+Two parts are worth carrying over: the Laplacian-variance focus score in
+`camera_check.py` for setting an M12 lens by hand, and `live_view.py`'s split of a
+thread that only drains the camera from a thread that only draws — `cv2.waitKey`
+drives the macOS window event loop at ~10 ms a call, which halved a 100 fps camera
+to 50 when both ran on one thread.
+
+**Open items, both measured against the new camera's datasheet rather than footage:**
+its bundled 6 mm lens sees 45° horizontally, which spans a court's 6.10 m width only
+from 7.4 m back, so a wider M12 lens is probably needed — and a wider lens bows
+straight lines outward while `court_detection` assumes straight lines stay straight,
+which needs a one-time chessboard calibration either way. Its 4:3 frame also has to
+be cropped to 16:9 rather than resized, since `heatmaps.py` scales every frame to
+512×288 and squashing 4:3 into that compresses the vertical axis 33% more than the
+horizontal.
 
 ---
 
