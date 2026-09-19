@@ -1,4 +1,10 @@
-"""Finding and opening the Arducam global-shutter USB camera.
+"""Finding and opening the RETIRED Arducam OV9281 global-shutter USB camera.
+
+This drives the mono USB module the project started with, not the Arducam B0445
+now in use. The B0445 is a MIPI CSI-2 ribbon-cable camera with no USB plug: it
+attaches only to a Raspberry Pi and is driven by libcamera/Picamera2, so nothing
+in this file can open it, and every resolution and frame rate below is the old
+camera's. Kept for `sharpness`, which is camera-agnostic.
 
 AVFoundation renumbers capture devices between calls - the Arducam has been
 seen at index 0 and index 1 in the same session, with an iPhone Continuity
