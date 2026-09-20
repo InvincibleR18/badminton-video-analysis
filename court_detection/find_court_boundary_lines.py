@@ -67,11 +67,25 @@ def _is_convex_quad(corners: list[tuple[float, float]]) -> bool:
     return abs(sum(signs)) == 4
 
 
+# How close a predicted line must pass to a detected one to count as explaining it,
+# as a fraction of image width. 6px at 1280 wide, which is where it was measured.
+#
+# A fraction rather than a pixel count, for the same reason the line mask and the
+# segment finder use fractions: the number is really "how far out of place a line can
+# be and still be the same line", and that distance grows with the court's size in the
+# picture. Fixed at 6px it silently tightened as footage got bigger - on a 2160x3840
+# phone clip the court model landed dead on the paint and still scored 62.5%, because
+# every prediction was two or three pixels further off than a number measured at 720p
+# allowed, and the clip was reported as having no court at all.
+MATCH_TOLERANCE_FRAC = 6.0 / 1280
+
+
 def select_court_boundary(
     lines: list[Line],
     mask: np.ndarray,
     min_score: float = 0.80,
     min_margin: float = 0.05,
+    match_tolerance_frac: float = MATCH_TOLERANCE_FRAC,
 ) -> Court:
     """Find which four candidate lines are the court's outer boundary, by trying
     every pairing and keeping the one whose homography best explains the court
@@ -134,6 +148,7 @@ def select_court_boundary(
     described = _describe_lines(lines)
     height, width = mask.shape
     world_corners = np.array(BOUNDARY_CORNERS_M, dtype=np.float32)
+    match_tol_px = match_tolerance_frac * width
 
     # Guesses at the best line score so far. Only these have their corners checked:
     # a guess matching fewer lines cannot win whatever its corners say, and so few
@@ -167,7 +182,9 @@ def select_court_boundary(
                     homography = cv2.getPerspectiveTransform(
                         world_corners, np.array(corners, dtype=np.float32)
                     )
-                    score = _count_distinct_matches(homography, described)
+                    score = _count_distinct_matches(
+                        homography, described, distance_tol_px=match_tol_px
+                    )
                     if score < best_score:
                         runner_up = max(runner_up, score)
                         continue
@@ -317,7 +334,7 @@ def _count_distinct_matches(
     homography: np.ndarray,
     described: dict,
     angle_tol_deg: float = 5.0,
-    distance_tol_px: float = 6.0,
+    distance_tol_px: float = 6.0,   # callers pass MATCH_TOLERANCE_FRAC * image width
 ) -> float:
     """Fraction of the model's lines that are explained by *different* detected
     lines.
