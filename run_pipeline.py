@@ -136,6 +136,18 @@ DATASET = "dataset/TrackNetV2_dataset"
 OUT_ROOT = "out"
 DEMO_ROOT = f"{OUT_ROOT}/Demo Videos"
 WEIGHTS_PATH = "weights/ckpts/TrackNet_best.pt"
+REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+
+# The folders clips are kept in. A clip is labelled by its path below whichever of
+# these holds it - innermost first, so a dataset clip is named below DATASET and not
+# below the recordings folder that also contains it. Order here does not matter; the
+# longest matching root wins.
+#
+# This is the whole reason the list exists: a label is both an output folder and the
+# key that clip's cached network output is stored under, so two clips sharing one is
+# not a cosmetic clash, it is one clip silently reported with another's answers.
+# Naming from a path below a declared root keeps a label as unique as the file is.
+CLIP_ROOTS = (DATASET, "dataset")
 
 # The one rally every threshold in this project was measured against. Written down
 # once, because four scripts each holding their own copy of it is four things to
@@ -248,11 +260,64 @@ def demo_video_path(clip: str) -> str:
     return f"{DEMO_ROOT}/{clip}.mp4"
 
 
+def clip_path_parts(video_path: str) -> list[str]:
+    """The path components that identify a clip, from its collection root down.
+
+    Every component below the root is kept. The rule this replaced took three fixed
+    positions from the end of the path - the two folders above the clip and its
+    filename - and that is what let four different rallies share one name:
+    rec_1_rallies/rally_01.mp4 and rec_2_rallies/rally_01.mp4 differ only in a
+    component those positions skipped. The second clip run then found the first one's
+    cached track and poses already sitting in the folder, reused them, and was
+    reported with the first one's shuttle, hits and winner. A path names one file, so
+    a label built from the whole path names one clip.
+
+    'video' is the one component dropped, because it names a kind of file rather than
+    a clip: the dataset keeps each match's clips in video/ alongside their labels/ and
+    csv/, which is the same convention utils.rally_labels_path walks to find a clip's
+    labels. It separates nothing, and dropping it is also what keeps every dataset
+    clip's output folder named exactly as it already is.
+    """
+    path = os.path.normpath(os.path.abspath(os.path.splitext(video_path)[0]))
+    roots = sorted((os.path.abspath(root) for root in CLIP_ROOTS), key=len, reverse=True)
+    below = next((os.path.relpath(path, root) for root in roots
+                  if path.startswith(root + os.sep)), None)
+    if below is None:
+        # Not in a declared collection: name it from where it sits in the project,
+        # and from its whole path if it is not in the project either. Either way the
+        # label still comes from the entire path and so is still unique to the clip.
+        below = os.path.relpath(path, REPO_ROOT)
+        if below.startswith(os.pardir):
+            below = path.lstrip(os.sep)
+    return [part for part in below.split(os.sep) if part != "video"]
+
+
 def clip_label(video_path: str) -> str:
-    """A folder name that says where the clip came from without needing a lookup."""
-    parts = video_path.split(os.sep)
-    category, match, clip = parts[-4], parts[-3], os.path.splitext(parts[-1])[0]
-    return f"{category.lower()}_{match}_{clip}"
+    """A folder name that says where the clip came from without needing a lookup, and
+    that no other clip can share. See clip_path_parts for how it is built."""
+    return "_".join(clip_path_parts(video_path)).lower()
+
+
+def check_labels_are_distinct(clips: list[str]) -> None:
+    """Stop before any work if two of the clips would write to one folder.
+
+    A label is built from a whole path and so cannot normally repeat; this is the
+    assertion that nothing has slipped through the one component clip_path_parts
+    drops. It is worth asserting rather than trusting because the failure is silent:
+    two clips sharing a folder do not overwrite each other loudly, they share the
+    cached shuttle track and poses, and whichever runs second is reported with the
+    first one's answers (GUIDELINES 12).
+    """
+    by_label: dict[str, list[str]] = {}
+    for path in clips:
+        by_label.setdefault(clip_label(path), []).append(path)
+    clashes = {label: paths for label, paths in by_label.items() if len(paths) > 1}
+    if clashes:
+        detail = "\n".join(
+            f"  {label}\n" + "\n".join(f"    {path}" for path in paths)
+            for label, paths in sorted(clashes.items())
+        )
+        raise SystemExit(f"these clips would share one output folder:\n{detail}")
 
 
 def run_background(video_path: str, out_dir: str):
@@ -380,6 +445,16 @@ def run_shuttle(frames, background, fps: float, out_dir: str, row: dict):
 
     if os.path.exists(track_path):
         track = read_shuttle_track(track_path)
+        # A cache is only the right answer for the clip it was made from. Labels are
+        # unique per file now, so this can no longer be another clip's track, but it
+        # can still be this path's own track from before the clip was re-cut. Reusing
+        # one that is the wrong length is what turns a stale cache into a landing
+        # frame the clip does not have, which fails much later and says nothing.
+        if len(track) != len(frames):
+            raise ValueError(
+                f"cached track covers {len(track)} frames but the clip has "
+                f"{len(frames)}; delete {out_dir} to detect the shuttle again"
+            )
         print("    shuttle: reusing cached track")
     else:
         heatmaps, track = detect_shuttle_heatmaps_tracknet(
@@ -420,6 +495,11 @@ def run_poses(frames, court, fps: float, out_dir: str, row: dict):
 
     if os.path.exists(poses_path):
         players = read_player_poses(poses_path)
+        if len(players) != len(frames):        # see run_shuttle for why this is checked
+            raise ValueError(
+                f"cached poses cover {len(players)} frames but the clip has "
+                f"{len(frames)}; delete {out_dir} to find the joints again"
+            )
         print("    poses: reusing cached poses")
     else:
         boxes_per_frame = detect_person_boxes_yolox(frames)
@@ -829,9 +909,14 @@ def process_clip(video_path: str) -> dict:
     or the shuttle track stops a clip early, because every later stage and the video
     are built on those.
     """
-    parts = video_path.split(os.sep)
+    # From the same components the label is built from, so the three columns always
+    # agree with the folder and with each other. Short paths simply have less to say
+    # rather than reaching past the start of the path for something to put here.
+    parts = clip_path_parts(video_path)
     row = {
-        "clip": clip_label(video_path), "category": parts[-4], "match": parts[-3],
+        "clip": clip_label(video_path),
+        "category": parts[-3] if len(parts) >= 3 else "",
+        "match": parts[-2] if len(parts) >= 2 else "",
         "frames": "", "fps": "", "segments": "", "lines_found": "", "court_ok": "",
         "court_score": "", "court_runner_up": "", "shuttle_median_conf": "",
         "shuttle_tracked_frac": "", "pose_near_seen": "", "pose_far_seen": "",
@@ -945,6 +1030,7 @@ def main():
     clips = sys.argv[1:] or (CLIPS if CLIPS is not None else choose_clips(
         DATASET, MATCHES_PER_CATEGORY, SEED
     ))
+    check_labels_are_distinct(clips)
     print(f"{len(clips)} clip(s):")
     for path in clips:
         print(f"  {path}")

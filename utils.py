@@ -44,15 +44,25 @@ def read_all_frames(video_path: str) -> list[np.ndarray]:
 
     Holds the whole clip in memory: about 1.8 GB for 650 frames of 1280x720.
     Fine for one rally, not for a whole match.
+
+    Raises when nothing could be read, rather than returning an empty list. OpenCV
+    reports a path it cannot open the same way it reports the end of a video - by
+    returning no frame - so a misspelt path comes back from here as a clip with no
+    frames in it, and the caller's first look at frame zero then fails with an index
+    error naming neither the file nor the reason (GUIDELINES 12).
     """
     cap = cv2.VideoCapture(video_path)
+    opened = cap.isOpened()
     frames = []
-    while True:
+    while opened:
         ok, frame = cap.read()
         if not ok:
             break
         frames.append(frame)
     cap.release()
+    if not frames:
+        missing = "" if os.path.exists(video_path) else " - the file does not exist"
+        raise ValueError(f"no frames could be read from {video_path}{missing}")
     return frames
 
 
