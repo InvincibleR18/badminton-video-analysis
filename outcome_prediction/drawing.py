@@ -89,10 +89,20 @@ def draw_winner_banner(image: np.ndarray, call: Call, outcome: Outcome,
     what a video frame wants - the play is in the middle and the corners are free.
     """
     scale, thickness = banner_scale(image.shape[1])
+    # No winner is a real result here, not a missing one: the shuttle landed out and
+    # nobody was attributed the hit that sent it there. It says so in grey, in the
+    # place the answer goes, rather than leaving the picture with nothing at the top
+    # and the reader wondering whether the stage ran.
+    head = "NO WINNER" if outcome.winner is None else f"{outcome.winner.upper()} WINS!"
     baseline_y, text_height = draw_top_banner(
-        image, f"{outcome.winner.upper()} WINS!", _WINNER_COLOUR[outcome.winner],
+        image, head, GREY if outcome.winner is None else _WINNER_COLOUR[outcome.winner],
         top_px, scale, thickness,
     )
+    if outcome.winner is None:
+        draw_top_banner(image, "LAST HIT NOT ATTRIBUTED",
+                        GREY, baseline_y + text_height // 2,
+                        scale * 0.35, max(1, thickness // 2))
+        return image
 
     if call.marginal:
         # Short on purpose: it is centred under the banner and the caption stack runs
@@ -153,10 +163,23 @@ def draw_landing_call(
                       GREY))
     else:
         lines.append((call_text(call), ORANGE))
-        if cross is not None and cross.verdict == "same side":
-            lines.append((f"last hit at {cross.hit_frame} was {cross.hitter.upper()}, "
-                          f"same side as the landing: net shot, mishit, or a broken "
-                          f"stage", GREY))
+        # Which of the two rules decided it, and therefore which measurement above is
+        # load-bearing. An out call turns on the hit, so the frame it was read from is
+        # what a reader has to check; an in call turns on the marker's position, and
+        # naming a hit beside it would only invite the wrong thing to be checked.
+        # Short, like the marginal line above: the banner is centred over this stack,
+        # so anything much longer than the position lines runs underneath it. What the
+        # rule means is in summary.txt, where there is room for a sentence.
+        if cross is not None and outcome.decided_by == "last hitter":
+            lines.append((f"decided by the hit at {cross.hit_frame}: "
+                          f"{cross.hitter.upper()}", GREY))
+        elif outcome.decided_by == "hitter unknown":
+            lines.append(("no hit before the landing" if cross is None
+                          or cross.hit_frame is None else
+                          f"hit at {cross.hit_frame} named nobody", GREY))
+        elif cross is not None and cross.verdict == "same side":
+            lines.append((f"last hit {cross.hit_frame} {cross.hitter.upper()}: "
+                          f"same side it landed on", GREY))
     for i, (text, colour) in enumerate(lines):
         draw_caption(panel, text, (12, 28 + i * 30), colour)
     if call is not None and outcome is not None:

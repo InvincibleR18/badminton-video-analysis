@@ -31,12 +31,22 @@ homography is built from detected paint, and where that detection is off - issue
 issues.md has it several pixels out at the far baseline on one clip - the landing
 inherits the error with nothing here able to see it.
 
-WHERE THE ANSWER COMES FROM. Two facts decide the rally: which half the shuttle landed
-in, and whether it was inside the lines. Nothing else is needed, and in particular the
-player who hit it is not - see decide_winner_from_landing for why, and for the one case
-where that is wrong. Who hit it is recorded beside the answer for one purpose only: to
-say whether the shuttle crossed the net on its last flight, which is the situation that
-case arises in. It arbitrates nothing - see CrossCheck.
+WHERE THE ANSWER COMES FROM. A rally ends because one of the two players failed, and
+which one it was depends on whether the shuttle landed in or out:
+
+    landed IN     the player it landed on top of failed to return it, so the OTHER
+                  player won. Which half it landed in is the whole answer, and who
+                  hit it does not come into it
+    landed OUT    whoever hit it last put it out, so the other player won. Who hit it
+                  is the whole answer, and which half it landed in does not come into
+                  it - a shuttle can be sent out over the far baseline or mishit
+                  backwards over the hitter's own, and both lose the same way
+
+So both facts are needed, but never at once: an in call needs the landing and an out
+call needs the hitter. An earlier version used the landing for both and got the second
+one wrong whenever a player put the shuttle out on their own side - it read "landed out
+on the near side" as "the far player sent it long" and gave the rally to the player who
+had just mishit it. See decide_winner_from_landing_and_last_hitter.
 """
 
 from __future__ import annotations
@@ -161,11 +171,24 @@ class Call(NamedTuple):
 
 
 class Outcome(NamedTuple):
-    """Who won the rally, and the sentence saying why."""
+    """Who won the rally, and the sentence saying why.
 
-    winner: str
+    winner is None when the rally cannot be awarded: the shuttle landed out and no
+    player was attributed the last hit, so there is nothing to say who put it out.
+    Typed as optional rather than filled with a guess, so that a caller which formats
+    a winner without checking fails loudly instead of printing a plausible one.
+
+    decided_by says which of the two rules produced it - "landing in", "last hitter",
+    or "hitter unknown" for the case above. It is recorded rather than inferred from
+    the other fields because the two rules read different inputs and fail differently:
+    an in call cannot be wrong about who hit it, and an out call can be wrong about
+    nothing else.
+    """
+
+    winner: str | None
     reason: str
     marginal: bool
+    decided_by: str
 
 
 class CrossCheck(NamedTuple):
@@ -174,19 +197,27 @@ class CrossCheck(NamedTuple):
     verdict is "crossed", "same side", or "unknown" when there was no racket hit before
     the landing or the model named nobody at it.
 
-    It is deliberately NOT a second opinion on the winner. An earlier version computed
-    one - the hitter won if the shuttle landed in, lost if it landed out - and compared
-    it with the geometry's answer. That comparison carried no information: written out
-    over all eight combinations of landing side, in/out and hitter, the two answers
-    agree in exactly the four rows where hitter and landing are on opposite sides and
-    differ in exactly the four where they are the same, whatever in/out says. It was
-    one bit wearing the costume of an independent derivation - and in the one ordinary
-    case that produces a same-side landing, a shot into the net dropping in the
-    hitter's own court, the "second opinion" was the wrong one while the geometry was
-    right.
+    The hitter is an input to the ruling, not a comment on it. Written out over every
+    combination, with H the side that hit it last and L the side it came down on:
 
-    So what is recorded is the bit itself, and it is about the two stages rather than
-    about the rally.
+        H hits, lands L, IN     the player on L failed to return it, so the other won
+        H hits, lands L, OUT    H put it out, so the other won
+        H hits, lands H, IN     H's shot did not cross - into the net, dropping back
+                                in their own court - so the other won
+        H hits, lands H, OUT    H mishit it out on their own side, so the other won
+
+    Three of those four are decided by the landing alone, which is why using the
+    landing alone looked right for so long. The fourth is not: there the landing says
+    the player on that side wins and the truth is that they lost, because they are the
+    one who hit it. That is the row this exists for.
+
+    An earlier version of this note argued the opposite - that the hitter carried no
+    information, being derivable from the landing - and it was wrong in exactly that
+    row. The derivation it described only holds while the shuttle crosses the net.
+
+    A same-side landing is therefore no longer a thing to go and look at. It has two
+    ordinary causes, a shot into the net and a mishit off the frame, and both are now
+    ruled on correctly without knowing which it was.
     """
 
     hit_frame: int | None
@@ -288,31 +319,40 @@ def call_in_or_out_by_court_bounds(point: LandingPoint, singles: bool = SINGLES)
     )
 
 
-def decide_winner_from_landing(call: Call) -> Outcome:
-    """Who won, from where the shuttle landed and nothing else.
+def decide_winner_from_landing_and_last_hitter(call: Call, cross: CrossCheck) -> Outcome:
+    """Who won: the defender failed, or the striker did.
 
-    Two rules, and between them they cover every rally that ends with the shuttle on
-    the floor:
+    A rally ends when one player fails, and the call says which of them it was:
 
-        landed IN on a side   the player on that side did not return it, so the other
-                              player won
-        landed OUT on a side  it was struck from the other side and sent out, so the
-                              player on the side it landed on won
+        landed IN     the shuttle came down in a player's half and stayed inside the
+                      lines, so that player failed to return it. The OTHER player won.
+                      Who hit it is not consulted and is not needed
+        landed OUT    whoever hit it last sent it outside the lines. The other player
+                      won. Which half it came down in is not consulted and is not
+                      needed - out over the far baseline and mishit backwards over the
+                      hitter's own baseline are the same failure
 
-    The second rule reads the shuttle's own path backwards: a shuttle that lands out
-    beyond a player's baseline or wide of their sideline got there by crossing the net
-    towards them, which their opponent is the only person who could have done.
+    Each rule ignores the fact the other one turns on, which is what makes them worth
+    stating separately rather than as a table of four cases.
 
-    A shot into the net needs no third rule. It drops on the hitter's own side and
-    inside the lines, so the first rule applies and gives the hitter's opponent the
-    rally, which is correct.
+    WHAT THIS MEANS FOR AN IN CALL. Its answer cannot be moved by hit attribution,
+    because attribution is not read. That is worth knowing in the form it takes when
+    the two are compared: swap the attributed hitter for their opponent and an in call
+    returns the same winner either way. So on every clip that landed in - most of them,
+    and every one in the phone footage so far - the hit classifier could have been
+    wrong about the last hit without changing the verdict.
 
-    THE ONE CASE THIS GETS WRONG is a mishit that lands out on the hitter's own side -
-    a shuttle sliced off the frame backwards, say. The first rule's premise, that the
-    shuttle arrived from the other side, is false there, and nothing about the landing
-    point alone can tell. check_last_hit_crossed_the_net is what surfaces it: a mishit
-    like that lands on the same side of the net as the player who hit it, which is the
-    one thing that check looks for.
+    WHAT IT MEANS FOR AN OUT CALL. The opposite, and it is the whole of the new risk.
+    The verdict now rests entirely on the hit classifier naming the right player at one
+    frame, at roughly 88% correct on automatically detected joints (see
+    hit_attribution). Before this, an out call rested on the court model instead. It
+    has not become less certain, it has become uncertain about a different thing.
+
+    NO HITTER, NO ANSWER. When the last hit was not attributed to either player an out
+    call has nothing to decide it with, and this returns no winner rather than assuming
+    the shuttle crossed the net. Assuming is what the rule above replaced: it is right
+    about four rallies in five and silently wrong about the fifth, which is worse than
+    saying nothing, because nothing is visible and a wrong winner is not.
     """
     if call.inside:
         return Outcome(
@@ -320,12 +360,24 @@ def decide_winner_from_landing(call: Call) -> Outcome:
             reason=(f"landed in, {call.margin_m:.2f}m inside the nearest line in the "
                     f"{call.side} half, so the {call.side} player did not return it"),
             marginal=call.marginal,
+            decided_by="landing in",
+        )
+    if cross.hitter not in _OPPOSITE:
+        return Outcome(
+            winner=None,
+            reason=(f"landed out, {abs(call.margin_m):.2f}m past the nearest line in "
+                    f"the {call.side} half, but the last hit was not attributed to "
+                    f"either player, so there is nothing to say who put it out"),
+            marginal=call.marginal,
+            decided_by="hitter unknown",
         )
     return Outcome(
-        winner=call.side,
+        winner=_OPPOSITE[cross.hitter],
         reason=(f"landed out, {abs(call.margin_m):.2f}m past the nearest line in the "
-                f"{call.side} half, so the {_OPPOSITE[call.side]} player hit it out"),
+                f"{call.side} half, and the last hit at frame {cross.hit_frame} was "
+                f"{cross.hitter.upper()}, so the {cross.hitter} player put it out"),
         marginal=call.marginal,
+        decided_by="last hitter",
     )
 
 

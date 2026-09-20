@@ -4,8 +4,12 @@ The stages run in order:
 
     landing_point_in_court_metres     landing_call  - the landing pixel -> court metres
     call_in_or_out_by_court_bounds    landing_call  - inside the lines, and by how much
-    decide_winner_from_landing        landing_call  - which player that gives the rally
-    check_last_hit_crossed_the_net    landing_call  - did the shuttle cross the net
+    check_last_hit_crossed_the_net    landing_call  - who hit it last, and from where
+    decide_winner_from_landing_and_last_hitter
+                                      landing_call  - which player that gives the rally
+
+The hitter is found before the ruling rather than after it because the ruling reads it:
+an out call is decided by who hit the shuttle out and not by where it came down.
 
 This is the last stage of the pipeline and the only one that answers the question the
 project exists for. Everything before it is measurement; this is the ruling.
@@ -30,7 +34,7 @@ from .landing_call import (
     Outcome,
     call_in_or_out_by_court_bounds,
     check_last_hit_crossed_the_net,
-    decide_winner_from_landing,
+    decide_winner_from_landing_and_last_hitter,
     landing_point_in_court_metres,
     uncertainty_metres_from_detector_grid,
 )
@@ -52,7 +56,7 @@ __all__ = [
     "Outcome",
     "call_in_or_out_by_court_bounds",
     "check_last_hit_crossed_the_net",
-    "decide_winner_from_landing",
+    "decide_winner_from_landing_and_last_hitter",
     "landing_point_in_court_metres",
     "uncertainty_metres_from_detector_grid",
     "GREY",

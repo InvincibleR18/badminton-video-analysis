@@ -102,7 +102,7 @@ from outcome_prediction import (
     SINGLES,
     call_in_or_out_by_court_bounds,
     check_last_hit_crossed_the_net,
-    decide_winner_from_landing,
+    decide_winner_from_landing_and_last_hitter,
     draw_court_plan,
     draw_landing_call,
     landing_point_in_court_metres,
@@ -664,8 +664,10 @@ def run_outcome(frames, track, events, landing, verdicts, court, out_dir: str,
     call = outcome = cross = None
     if point.trusted:
         call = call_in_or_out_by_court_bounds(point, SINGLES)
-        outcome = decide_winner_from_landing(call)
+        # The hitter before the ruling, because the ruling reads it: an out call is
+        # decided by who hit the shuttle out, not by which half it came down in.
         cross = check_last_hit_crossed_the_net(events, verdicts, landing, point)
+        outcome = decide_winner_from_landing_and_last_hitter(call, cross)
 
     # The frames either side of the landing, drawn beside it in both pictures. A
     # position that is jumping between two places looks exactly like a good one when
@@ -700,16 +702,19 @@ def run_outcome(frames, track, events, landing, verdicts, court, out_dir: str,
                     f"{' - MARGINAL' if call.marginal else ''}\n")
             f.write(f"margin to singles bounds {call.singles_margin_m:+.2f}m, "
                     f"to doubles bounds {call.doubles_margin_m:+.2f}m\n")
-            f.write(f"winner: {outcome.winner.upper()} - {outcome.reason}\n")
+            named = "NO WINNER" if outcome.winner is None else outcome.winner.upper()
+            f.write(f"winner: {named} - {outcome.reason}\n")
+            # Which rule it came from, so the line above can be checked against the
+            # right evidence: an in call is only as good as the marker's position, an
+            # out call only as good as the attribution at one frame.
+            f.write(f"decided by: {outcome.decided_by}\n")
             if cross.verdict == "unknown":
-                f.write("last racket hit: not attributed to either player, so whether "
-                        "the shuttle crossed the net is unknown\n")
+                f.write("last racket hit: not attributed to either player\n")
             else:
                 if cross.verdict == "crossed":
                     what = "crossed the net on its last flight"
                 else:
-                    what = ("came down on the side it was hit from - a net shot or a "
-                            "mishit, or a stage under this is wrong")
+                    what = "came down on the side it was hit from"
                 f.write(f"last racket hit: frame {cross.hit_frame}, attributed "
                         f"{cross.hitter.upper()}; the landing is in the {point.side} "
                         f"half, so the shuttle {what}\n")
@@ -730,7 +735,8 @@ def run_outcome(frames, track, events, landing, verdicts, court, out_dir: str,
         row["marginal"] = int(call.marginal)
         row["margin_m"] = round(call.margin_m, 2)
         row["margin_steps"] = round(call.margin_steps, 1)
-        row["winner"] = outcome.winner
+        row["winner"] = outcome.winner or ""
+        row["winner_rule"] = outcome.decided_by
         row["last_hitter"] = cross.hitter or ""
         row["last_hit_crossed_net"] = cross.verdict
     return point, call, outcome
@@ -927,7 +933,8 @@ def process_clip(video_path: str) -> dict:
         "model_hits": "", "model_hits_unmatched": "",
         "landing_x_m": "", "landing_y_m": "", "landing_side": "", "call": "",
         "marginal": "", "margin_m": "", "margin_steps": "", "uncertainty_m": "",
-        "winner": "", "last_hitter": "", "last_hit_crossed_net": "", "error": "",
+        "winner": "", "winner_rule": "", "last_hitter": "",
+        "last_hit_crossed_net": "", "error": "",
     }
     out_dir = f"{OUT_ROOT}/{row['clip']}"
 
@@ -1054,7 +1061,7 @@ def main():
               f"call={row['call'] or 'none'}"
               f"{' (marginal)' if row['marginal'] == 1 else ''}  "
               f"winner={row['winner'] or 'none'} "
-              f"(last hit {row['last_hit_crossed_net'] or '-'})  "
+              f"(by {row['winner_rule'] or '-'})  "
               f"{row['error']}", flush=True)
 
     print(f"\nsaved {OUT_ROOT}/summary.csv; demo videos in {DEMO_ROOT}/")
@@ -1071,6 +1078,15 @@ def main():
           + ("; " + ", ".join(
               f"{r['clip']}: {r['call']} -> {r['winner']}"
               + ("*" if r["marginal"] == 1 else "") for r in called) if called else ""))
+
+    # A clip that measured the landing and still could not award the rally. It is its
+    # own line rather than part of the count above, because the reason is specific and
+    # fixable: the shuttle landed out and hit attribution named nobody at the last hit,
+    # so there is no player to lose the point.
+    unawarded = [r["clip"] for r in rows if r["winner_rule"] == "hitter unknown"]
+    if unawarded:
+        print(f"landed out with no attributed hitter, so no winner: "
+              f"{', '.join(unawarded)}")
 
 
 if __name__ == "__main__":

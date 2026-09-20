@@ -391,10 +391,22 @@ def draw_verdict(image, call: Call | None, outcome: Outcome | None,
     court, the hits - produced nothing. That is drawn too, in grey and saying so: a
     demo that quietly ends with no answer looks like a bug, and one that says it has
     no answer and why looks like a system that knows when it does not.
+
+    There is a second way to have no answer, and it wears the same grey. The call can
+    be made and the rally still not awarded: the shuttle landed out, and an out call is
+    decided by who hit it there, so a last hit that was not attributed to either player
+    leaves nothing to decide it with. The call itself is still shown, because it was
+    measured and is worth seeing - only the winner is missing.
     """
     top, scale, thickness = _banner_style(image)
+    awarded = outcome is not None and outcome.winner is not None
     if outcome is None:
         head, note, colour = "NO CALL", reason, GREY
+    elif not awarded:
+        head = "NO WINNER"
+        note = (f"shuttle landed {'IN' if call.inside else 'OUT'}, but the last hit "
+                f"was not attributed to either player")
+        colour = GREY
     else:
         head = f"{outcome.winner.upper()} WINS!"
         note = f"shuttle landed {'IN' if call.inside else 'OUT'}"
@@ -404,7 +416,7 @@ def draw_verdict(image, call: Call | None, outcome: Outcome | None,
 
     baseline_y, text_height = draw_top_banner(image, head, colour, top, scale,
                                               thickness)
-    draw_top_banner(image, note, colour if outcome is None else ORANGE,
+    draw_top_banner(image, note, ORANGE if awarded else GREY,
                     baseline_y + text_height // 2, scale * 0.35,
                     max(1, thickness // 2))
 
