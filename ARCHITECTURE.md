@@ -324,33 +324,38 @@ a wrist placed a pixel or two differently is part of what that model learned to 
 
 ---
 
-## 6. `test_arducam` — not part of the pipeline
+## 6. `camera` — not part of the pipeline
 
-The match camera; imported by nothing. See
-[test_arducam/README.md](test_arducam/README.md).
+How match footage is shot; imported by nothing. See
+[camera/README.md](camera/README.md).
 
 The camera is an **Arducam B0445** — Sony IMX296, colour, global shutter,
-1456×1088 at 60 fps — ordered September 2026 and not yet in hand. It connects by
-**MIPI CSI-2 ribbon cable and has no USB plug**, so it cannot be attached to the
-laptop: recording now needs a Raspberry Pi, driven by libcamera/Picamera2.
+1456×1088 at 60 fps. It connects by **MIPI CSI-2 ribbon cable and has no USB plug**,
+so it cannot be attached to the laptop. It hangs off a **Raspberry Pi 4**, which
+encodes the picture with `rpicam-vid` and serves it over Wi-Fi on a TCP port to one
+client at a time; `camera/arducam_b0445/rally_recorder.py` on the Mac is that client,
+showing the stream live and writing rallies straight to `.mp4`. Full setup and
+session steps are in [camera/arducam_b0445/README.md](camera/arducam_b0445/README.md).
 
-Every script in the folder predates it and targets the **previous** camera, a
-monochrome OV9281 USB module opened through macOS AVFoundation. None of them can
-drive the B0445, and every resolution and frame rate in them is the old camera's.
-Two parts are worth carrying over: the Laplacian-variance focus score in
-`camera_check.py` for setting an M12 lens by hand, and `live_view.py`'s split of a
-thread that only drains the camera from a thread that only draws — `cv2.waitKey`
-drives the macOS window event loop at ~10 ms a call, which halved a 100 fps camera
-to 50 when both ran on one thread.
+`camera/arducam_ov9281/` holds the scripts for the **previous** camera, a monochrome
+OV9281 USB module opened through macOS AVFoundation. None of them can drive the
+B0445, and every resolution and frame rate in them is the old camera's. Two parts are
+worth carrying over: the Laplacian-variance focus score in `camera_check.py` for
+setting an M12 lens by hand, and `live_view.py`'s split of a thread that only drains
+the camera from a thread that only draws — `cv2.waitKey` drives the macOS window
+event loop at ~10 ms a call, which halved a 100 fps camera to 50 when both ran on one
+thread.
 
-**Open items, both measured against the new camera's datasheet rather than footage:**
-its bundled 6 mm lens sees 45° horizontally, which spans a court's 6.10 m width only
-from 7.4 m back, so a wider M12 lens is probably needed — and a wider lens bows
-straight lines outward while `court_detection` assumes straight lines stay straight,
-which needs a one-time chessboard calibration either way. Its 4:3 frame also has to
-be cropped to 16:9 rather than resized, since `heatmaps.py` scales every frame to
-512×288 and squashing 4:3 into that compresses the vertical axis 33% more than the
-horizontal.
+**Open items.** The bundled 6 mm lens sees 45° horizontally, which spans a court's
+6.10 m width only from 7.4 m back, so a wider M12 lens is probably needed — and a
+wider lens bows straight lines outward while `court_detection` assumes straight lines
+stay straight, which needs a one-time chessboard calibration either way. The 4:3 frame is cropped to 16:9 **on the Pi** (`CROP_16_9` in `stream.sh`, sending
+1456×816) rather than resized, since `heatmaps.py` scales every frame to 512×288 and
+squashing 4:3 into that compresses the vertical axis 33% more than the horizontal —
+the same distortion that stopped portrait phone clips finding a court. 816 rather than
+16:9's exact 819 because H.264 cannot encode an odd number of rows. The Pi also drops off the network at random with no cause
+yet found, and 60 fps has never been confirmed on it — the Pi 4's encoder is
+officially rated for 1080p at 30 fps.
 
 ---
 
