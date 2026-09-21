@@ -9,9 +9,10 @@ One pipeline runner, [run_pipeline.py](run_pipeline.py), five packages, plus
 [utils.py](utils.py) for file I/O, and two folders of tools run by hand:
 
 ```
-annotate/   cut_rallies    a session video -> one video per rally
-            label_rally    a rally's hits and landing, marked by hand
-evaluate/   evaluate_hits  the pipeline's hits scored against those labels
+annotate/   cut_rallies             a session video -> one video per rally
+            portrait_to_landscape   a clip filmed upright -> the same clip, letterboxed
+            label_rally             a rally's hits and landing, marked by hand
+evaluate/   evaluate_hits           the pipeline's hits scored against those labels
 ```
 
 Those are run as modules, because a script inside a folder cannot import the
@@ -19,6 +20,7 @@ packages at the root any other way:
 
 ```
 venv/bin/python -m annotate.cut_rallies <match video>
+venv/bin/python -m annotate.portrait_to_landscape <clip.mp4 or folder of clips>
 venv/bin/python -m annotate.label_rally <clip.mp4>
 venv/bin/python -m evaluate.evaluate_hits
 venv/bin/python -m court_detection.diagnose_court <video> [frame]
@@ -87,6 +89,43 @@ baseline, the net is picked as the far boundary — `professional_match2` and
 
 **Known limitation:** when the shuttle leaves frame the peak latches onto something
 else (a player's sock, on one clip) at the same confidence a faint shuttle would get.
+
+**Known limitation, phone footage:** the network never becomes confident on the
+OnePlus recordings, in either orientation. Its confidence caps at 0.57 there and 53%
+of `rec_2_portrait` frames sit in a 0.2–0.5 band — neither seen nor rejected. On the
+professional reference clip it peaks at 0.77 with 26% of frames above 0.7 and only
+3.7% in that middle band, so it either sees the shuttle or it does not. Spot checks
+against raw pixels show the positions it reports on phone footage are often right
+anyway (within ~5 px at `rally_03` frame 109), so this is a confidence problem, not a
+position one — but every downstream gate is keyed to confidence.
+
+**The input is a fixed 512x288 and the frame is squeezed into it whatever shape it
+arrived in**, which makes the shape of the footage part of the interface. A 2160x3840
+clip from a phone held upright is squeezed 0.237x across and 0.075x down — 3.16x
+harder vertically — so the court arrives short and fat and the shuttle arrives as a
+horizontal streak, and neither is anything the network was trained on. That is what
+[portrait_to_landscape.py](annotate/portrait_to_landscape.py) exists for: it cuts 15%
+off each end of the frame and centres what is left on a 1920x1080 canvas with black
+either side. Black rather than a stretched or mirrored edge, because a mirror would
+hand this detector a second shuttle. The crop decides everything after it: at 15% each
+end the picture fills 45% of the final width, so the court keeps its proportions but
+has fewer pixels across than before.
+
+**What that bought, measured on `rec_2_portrait_rallies`.** Court detection went from
+failing (75% against the 80% it needs) to 1.0 on all three rallies, both players were
+found where before no pose stage ran at all, and a winner was called on 3/3. Two
+things it did not fix, both worth knowing before reusing it:
+
+- *The stages after it are calibrated in pixels.* Hit detection's two size gates are
+  stated in the detector's own grid step — the shuttle must move ≥ 2 steps per frame
+  and the path bend by ≥ 4 steps, which on a 1920x1080 frame is 7.5 px and 15 px. The
+  grid is spread over the whole frame including the bars, but the play only occupies
+  45% of it, so the same stroke covers about 2.2x fewer pixels than in footage where
+  the court fills the frame. On `rally_03` that ends the rally early: of the 128
+  measurable frames after the landing it called at 151 of 282, 54 failed the first
+  gate and 59 the second, and only 2 reached a hit test at all.
+- *The top crop clips the shuttle.* See that module's docstring — a clear flies up the
+  back wall well above the far baseline, and 15% off the top cuts into it.
 
 ---
 
