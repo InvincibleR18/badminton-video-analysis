@@ -31,6 +31,12 @@ from __future__ import annotations
 import os
 import sys
 
+# Run as a file path rather than with -m, Python puts this folder on the import path
+# instead of the repo root, and the package this module is part of stops being
+# importable from inside it. Put the root back so both ways of starting it work.
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import cv2
 
 from court_detection import (
