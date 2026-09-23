@@ -15,9 +15,9 @@ through:
     one banner, not a stack of captions, and only where the trajectory and the model
     agree - see demo_banners
 
-    a hit's banner is held four frames and drawn flush to the top edge in a thin
-    stroke, because it competes with the shuttle for exactly the frames a hit happens
-    on
+    a hit's banner is held four frames and drawn into the top-right corner, above the
+    diagnostic panel, in a thin stroke - it competes with the shuttle for exactly the
+    frames a hit happens on, and the corner is the part of the frame the play is not in
 
 THE PALETTE is two families and nothing else. The shuttle and the court it has to be
 called against are one hue ramp - yellow lines, amber shuttle, deeper orange for the
@@ -73,11 +73,51 @@ HIT_BANNER_FRAMES = 4
 # frames of it would put the verdict on screen before anybody saw why.
 LANDING_BANNER_SECONDS = 0.5
 
-# Where the banner sits and how heavy it is. Flush to the top edge, rather than
-# outcome_prediction's 6% down, so it is clear of play; and thinner than that banner's
-# stroke, which is sized for a still being read rather than a video being watched.
-DEMO_BANNER_TOP_FRACTION = 0.01
+# How heavy the banner's stroke is - thinner than outcome_prediction's, which is
+# sized for a still being read rather than a video being watched.
 BANNER_THICKNESS_PER_WIDTH = 440
+
+# The banner is in the TOP-RIGHT CORNER, right-aligned to the diagnostic panel's edge
+# and hanging directly above the box.
+#
+# Centred across the top is what a still wants, and is what this did. But the middle
+# of a video frame is where the play is, so "FAR WINS!" and its subtitle sat on top of
+# the shuttle and the players at the one moment worth watching. Worst on the phone
+# footage, where the court fills more of the frame than in broadcast. This does cover
+# the scoreboard on broadcast clips; that footage is on the way out and its scoreboard
+# is not what the demo is showing.
+#
+# Placed from the panel's top upwards, rather than from the top edge downwards, and
+# this is the part worth keeping. The banner's size comes from the frame's WIDTH - the
+# font scale is width/640 - while the panel's position comes from its HEIGHT. So the
+# gap between them is a function of the aspect ratio, and no fixed "start this far
+# down" fraction is right for all of it. The old 1% top was already 2px INTO the box
+# at 720p and only got away with it because a centred banner was nowhere near the
+# corner; on anything wider than 16:9 it would overlap outright. Hanging the block
+# from the box is correct at any shape by construction.
+#
+# The block is sized for the two-line verdict even when the line being drawn is a
+# one-line hit banner, so the big text keeps one position all video instead of
+# dropping when the subtitle is not there.
+BANNER_PANEL_GAP_PER_WIDTH = 200
+
+# Caps and a descender: the tallest and the deepest the banner text gets, so a block
+# measured from this holds any wording. The heads are all caps ("NEAR WINS!", "NO
+# CALL") and the subtitles are sentences with descenders in them.
+#
+# The font has to match draw_caption's, which is what actually paints the text; the
+# block would be measured in one typeface and drawn in another otherwise.
+_BANNER_HEIGHT_REFERENCE = "Ay"
+_FONT = cv2.FONT_HERSHEY_SIMPLEX
+
+# How much smaller the verdict's subtitle is than its head. Named because the block
+# above is measured with it and draw_verdict draws with it, and a block measured at
+# one size and drawn at another is how the box gets overlapped again.
+_NOTE_SCALE = 0.35
+
+# What draw_caption paints beyond the text it is given, above the cap and below the
+# descender. Counted into the block so the chip clears the box too, not just the text.
+_CHIP_ABOVE, _CHIP_BELOW = 4, 2
 
 # The court. Yellow because that is what a line judge's eye is trained on and because
 # it is the one bright colour a green or blue floor does not already contain; two
@@ -156,12 +196,44 @@ def _unit(width: int) -> float:
     return width / _REFERENCE_WIDTH
 
 
-def _banner_style(image) -> tuple[int, float, int]:
-    """Where the demo's banner sits on this picture, at what size and weight."""
+def _banner_style(image) -> tuple[int, float, int, int]:
+    """Where the demo's banner sits on this picture, at what size and weight.
+
+    The top of the text, the font scale, the stroke, and the x the text ends at. The
+    top is the top of the two-line verdict block, which is where a one-line hit
+    banner starts too - see BANNER_PANEL_GAP_PER_WIDTH for why it is reserved either
+    way, and for why the block hangs from the panel rather than from the top edge.
+    """
+    # Imported here rather than at the top of the file because diagnostics imports
+    # this module for DEMO_MIN_SHUTTLE_CONFIDENCE, so a module-level import back into
+    # it is a cycle. The banner wanting the panel's own numbers is worth this: the two
+    # are meant to line up, and margins written out again here would only match the
+    # panel at the one frame size they were measured at.
+    from .diagnostics import PANEL_TOP_FRACTION, panel_right_edge
+
     height, width = image.shape[:2]
     scale, _ = banner_scale(width)
-    return (round(height * DEMO_BANNER_TOP_FRACTION), scale,
-            max(2, round(width / BANNER_THICKNESS_PER_WIDTH)))
+    thickness = max(2, round(width / BANNER_THICKNESS_PER_WIDTH))
+    gap = round(width / BANNER_PANEL_GAP_PER_WIDTH)
+
+    # The same stacking draw_verdict does: the head, then the subtitle half a head
+    # below its baseline, plus what the chips paint past the glyphs at each end.
+    (_, head), _ = cv2.getTextSize(_BANNER_HEIGHT_REFERENCE, _FONT, scale, thickness)
+    (_, note), descender = cv2.getTextSize(_BANNER_HEIGHT_REFERENCE, _FONT,
+                                           scale * _NOTE_SCALE,
+                                           max(1, thickness // 2))
+    block = _CHIP_ABOVE + head + head // 2 + note + descender + _CHIP_BELOW
+
+    # The clamp is not hypothetical: on 16:9 the two-line block is about 15% of the
+    # height, which is where the panel already starts, so the verdict lands flush
+    # against the top edge and the chip loses its top few pixels - the text itself
+    # does not. That is the same height the banner was drawn at before it moved into
+    # the corner, so on broadcast and landscape phone footage this change is purely
+    # horizontal. Portrait footage has room to spare and hangs properly off the box.
+    # Without the clamp a frame wider still would compute a negative y and draw
+    # nothing at all, which is the failure worth ruling out.
+    top = max(0, round(height * PANEL_TOP_FRACTION) - gap - block)
+    return top, scale, thickness, panel_right_edge(width)
 
 
 def demo_banners(events, verdicts: list[HitAttribution] | None, landing,
@@ -379,7 +451,7 @@ def draw_shuttle(image, track: list[ShuttlePeak], index: int,
 
 def draw_verdict(image, call: Call | None, outcome: Outcome | None,
                  reason: str = "the shuttle was not tracked at the landing") -> None:
-    """Who won, across the top, with what the shuttle did underneath it.
+    """Who won, in the top-right corner, with what the shuttle did underneath it.
 
     Its own wording rather than outcome_prediction.draw_winner_banner's, which reads
     "OUT by 0.16m = 0.9 grid steps" - exactly right in a diagnostic, where the grid
@@ -398,7 +470,7 @@ def draw_verdict(image, call: Call | None, outcome: Outcome | None,
     leaves nothing to decide it with. The call itself is still shown, because it was
     measured and is worth seeing - only the winner is missing.
     """
-    top, scale, thickness = _banner_style(image)
+    top, scale, thickness, right = _banner_style(image)
     awarded = outcome is not None and outcome.winner is not None
     if outcome is None:
         head, note, colour = "NO CALL", reason, GREY
@@ -415,10 +487,10 @@ def draw_verdict(image, call: Call | None, outcome: Outcome | None,
         colour = _PLAYER_COLOUR[outcome.winner]
 
     baseline_y, text_height = draw_top_banner(image, head, colour, top, scale,
-                                              thickness)
+                                              thickness, right_px=right)
     draw_top_banner(image, note, ORANGE if awarded else GREY,
-                    baseline_y + text_height // 2, scale * 0.35,
-                    max(1, thickness // 2))
+                    baseline_y + text_height // 2, scale * _NOTE_SCALE,
+                    max(1, thickness // 2), right_px=right)
 
 
 def demo_frame(frame, track: list[ShuttlePeak], shuttle_index: int,
@@ -458,6 +530,7 @@ def demo_frame(frame, track: list[ShuttlePeak], shuttle_index: int,
     if verdict is not None:
         draw_verdict(image, *verdict)
     elif banner is not None:
-        top, scale, thickness = _banner_style(image)
-        draw_top_banner(image, banner[0], banner[1], top, scale, thickness)
+        top, scale, thickness, right = _banner_style(image)
+        draw_top_banner(image, banner[0], banner[1], top, scale, thickness,
+                        right_px=right)
     return image

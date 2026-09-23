@@ -188,8 +188,10 @@ eight clips: the last event is the frame the shuttle reaches the floor on five o
 them, and the three that are not are failures of an earlier stage.
 
 [drawing.py](hit_detection/drawing.py) holds what the pictures of play share:
-`draw_caption` on its dark chip, the large centred top banner, and the colours — orange
-kept for the landing wherever it is marked.
+`draw_caption` on its dark chip, the large top banner, and the colours — orange
+kept for the landing wherever it is marked. The banner is centred in the stills, where
+it is read on its own, and right-aligned above the diagnostic panel in the demo video,
+where the middle of the frame is where the play is.
 
 ---
 
