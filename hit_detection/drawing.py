@@ -49,20 +49,27 @@ def banner_scale(width: int) -> tuple[float, int]:
 
 
 def draw_top_banner(image, text: str, colour: tuple, top_px: int | None = None,
-                    scale: float | None = None,
-                    thickness: int | None = None) -> tuple[int, int]:
-    """One line of large centred text across the top of a picture. Drawn in place.
+                    scale: float | None = None, thickness: int | None = None,
+                    right_px: int | None = None) -> tuple[int, int]:
+    """One line of large text across the top of a picture. Drawn in place.
 
-    Big and centred because what goes here is an answer, and everything else in
-    these pictures is the working behind it. In a corner at caption size it reads as
-    one more diagnostic line among five, which is exactly what it is not.
+    Big because what goes here is an answer, and everything else in these pictures is
+    the working behind it. At caption size it reads as one more diagnostic line among
+    five, which is exactly what it is not.
 
     Returns the baseline it was drawn at and the height of the text, which is what a
     caller needs to stack a second line underneath without knowing how the size was
     worked out. top_px places the top of the text, for a picture that already has
     something at the top; without it the banner sits a fixed fraction down from the
-    top edge, which is what a video frame wants - the play is in the middle and the
-    corners are free.
+    top edge.
+
+    Centred unless right_px is given, which right-aligns the text so it ends at that
+    x. Centred is for a still being read on its own, where the middle is where the eye
+    starts. A video wants the corner instead: the play is in the middle of the frame,
+    so a centred banner sits exactly where the shuttle and the players are - which on
+    phone footage, where the court fills more of the picture, covers them outright.
+    The demo video therefore stacks its banners against the same right edge as the
+    diagnostic panel; see demo_drawing.drawing._banner_style.
 
     Here rather than in outcome_prediction, where the winner's banner is, because
     the demo video puts its hit labels in the same place and they have to come out
@@ -76,6 +83,10 @@ def draw_top_banner(image, text: str, colour: tuple, top_px: int | None = None,
     (text_width, text_height), _ = cv2.getTextSize(text, _FONT, scale, thickness)
     top = int(round(height * BANNER_TOP_FRACTION)) if top_px is None else top_px
     baseline_y = top + text_height
-    draw_caption(image, text, ((width - text_width) // 2, baseline_y), colour,
-                 scale, thickness)
+    # max(0, ...) so a banner wider than the space it is aligned into is clipped at
+    # the right edge rather than pushed off the left of the frame, where the start of
+    # the text - the part that says which answer this is - would be the half lost.
+    left = ((width - text_width) // 2 if right_px is None
+            else max(0, right_px - text_width))
+    draw_caption(image, text, (left, baseline_y), colour, scale, thickness)
     return baseline_y, text_height

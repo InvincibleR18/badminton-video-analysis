@@ -283,6 +283,24 @@ def _layout(width: int) -> tuple[float, int, int, int, int]:
             round(_LINE_AT_SCALE_1 * scale), label_column)
 
 
+def panel_right_edge(width: int) -> int:
+    """The x the panel's box ends at, so anything else in that corner lines up with it.
+
+    The banner above the panel is the only caller. It asks rather than using a margin
+    of its own because two numbers meant to be the same edge drift apart the first
+    time one of them is tuned: the panel's margin is its padding, which is derived
+    from the font scale, which is derived from the frame width - so writing "a small
+    margin from the right" in the other file would line up at 1280 wide and nowhere
+    else.
+
+    Returned even when the panel is not drawn. The banner still wants this edge with
+    SHOW_DIAGNOSTICS off, because the reason it is in the corner is the play in the
+    middle of the frame, not the box underneath it.
+    """
+    _, _, pad, _, _ = _layout(width)
+    return width - pad
+
+
 def draw_diagnostic_panel(image, rows: list[tuple[str, str, tuple]],
                           frame: int | None = None) -> None:
     """The rows in a translucent box in the top-right corner. Drawn in place.
@@ -295,13 +313,12 @@ def draw_diagnostic_panel(image, rows: list[tuple[str, str, tuple]],
     everything else that is working rather than demo.
 
     Top-right, but below a band reserved for the banner rather than flush into the
-    corner. The banner is centred and the widest one, "NEAR SERVE", runs from x 461 to
-    x 819 on 720p footage, and the box starts at x 925 - clear of it horizontally now
-    that it is sized to its text, but the two would still meet vertically at the corner
-    on wider footage or a longer banner. PANEL_TOP_FRACTION clears the banner's cap and
-    the verdict's subtitle underneath it, and the box is placed from that line rather
-    than from the bottom edge, so it holds one position for the whole video instead of
-    moving when the subtitle appears.
+    corner. The banner is now in this same corner, right-aligned to this box's edge
+    and sitting directly above it, so the band is no longer a precaution about two
+    things meeting - it is where the banner lives. PANEL_TOP_FRACTION clears the
+    banner's cap and the verdict's subtitle underneath it, and the box is placed from
+    that line rather than from the bottom edge, so it holds one position for the whole
+    video instead of moving when the subtitle appears.
 
     Which also puts it clear of the court entirely, over the advertising boards on
     footage shot from behind a baseline. The bottom-right corner, where this used to
