@@ -15,7 +15,7 @@ laptop at all.**
 | camera | Arducam B0445 — Sony IMX296, colour, global shutter, 1456x1088 (4:3) sensor |
 | recorded as | 1456x816 at 50 fps — the middle 16:9 band, cropped on the Pi |
 | lens | M12 mount, 6 mm F/2.0, manual focus — 45 deg horizontal, 33 deg vertical |
-| computer at the camera | Raspberry Pi 4 Model B, 4 GB, Raspberry Pi OS Lite 64-bit |
+| computer at the camera | Raspberry Pi 4 Model B, **2 GB** (`free -h` reads 1.8 Gi; the original setup note said 4 GB and was wrong), Raspberry Pi OS Lite 64-bit |
 | computer you sit at | MacBook Pro, used only as a terminal and a screen |
 | link between them | home Wi-Fi, 2.4 GHz |
 
@@ -294,9 +294,10 @@ venv/bin/python camera/arducam_b0445/check_exposure.py --host 192.168.0.116 --se
 ```
 
 It reports mean brightness, how much of the picture is clipped, and whether the
-brightness is swinging — and says which of `GAIN`, `SHUTTER` or `FPS` to change. Edit
-`stream.sh` here, copy it over, restart the stream, and run it again until it reads
-steady and correctly exposed.
+brightness is swinging. Gain and white balance are automatic by default, so normally
+there is nothing to change — run it to confirm the picture is steady and usable, not
+to tune it. Pin a setting in `stream.sh` only if this says one needs pinning, and
+remember a fixed `AWBGAINS` tints the picture unless it matches the light.
 
 ### Step 5 — record rallies
 
@@ -347,6 +348,12 @@ labelled with a frame rate it was not recorded at plays at the wrong speed, and 
 speed the pipeline measures is per frame, so a wrong rate silently corrupts all of
 them.
 
+**The picture has a colour cast.** `AWBGAINS` is pinned to a pair that does not match
+the light. A colour sensor's raw picture is green-heavy — the sensor grid has twice as
+many green pixels as red or blue — and white balance corrects it by boosting red and
+blue. Fixed gains that are too low leave green on top. Set `AWBGAINS=""` to hand it
+back to the camera.
+
 **The picture is dark, grainy, or blinking.** Run `check_exposure.py` — it says which
 setting is wrong instead of leaving you to guess. `GAIN` is the brightness lever and
 `SHUTTER` the blur lever, and they trade against each other: a global shutter removes
@@ -381,11 +388,30 @@ by hand.
 
 ## Open issues
 
-1. **The Pi drops off the network at random** and has been power-cycled each time.
-   Ruled out by the logs: Wi-Fi disconnects, camera firmware errors, insufficient
-   power (`vcgencmd get_throttled` read `0x0`), weak signal (about -60 dBm), and
-   power saving. Not yet tried: logging the Pi's temperature over time, a wired
-   Ethernet cable, or a phone hotspot instead of home Wi-Fi.
+1. **The Pi reboots every few minutes — it is not a network fault.** `journalctl
+   --list-boots` on 2026-09-22 showed **7 boots in 2.5 hours**, surviving 4.5 to 19
+   minutes each when actually running. The symptom looked like Wi-Fi dropping only
+   because from the Mac a rebooting Pi and an unreachable one are identical.
+
+   Ruled out by measurement, not reasoning: temperature (45–50 °C against a throttle
+   point of 80, and *falling* in the final minute before a stop), power as the Pi can
+   detect it (`throttled=0x0` on all 75 samples of a 10-second logger), Wi-Fi itself
+   (`router_ok` on every sample including the last, signal −56 to −71 dBm with no
+   collapse), and memory (160 Mi used of 1.8 Gi, no OOM in `dmesg`).
+
+   The logger stops mid-stride on a healthy sample with its 10-second cadence
+   unbroken — the shape of an instantaneous reset, not a degradation.
+
+   **A hardware watchdog is armed**: `systemd[1]: Watchdog running with a hardware
+   timeout of 1min`. If anything stalls systemd for 60 seconds the Broadcom watchdog
+   resets the board, leaving no log entry — which fits the evidence exactly. So either
+   something hangs the system periodically, or the watchdog is firing spuriously.
+
+   Leading untested suspect: **the power supply.** It runs from a phone charger over a
+   USB-A to USB-C cable, and a Pi 4 wants a genuine 5 V 3 A supply. A brownout deep
+   enough to reset the board can happen faster than the under-voltage flag is recorded,
+   which is consistent with `throttled=0x0` and a clean log stop. Next step is to swap
+   in the official supply and see whether the reboots stop before chasing anything else.
 2. **Neither 50 nor 60 fps has been confirmed on this Pi.** 30 fps live view worked.
    50 is set because it is the lowest flicker-free rate that still samples a smash
    usefully; fall back to 25 if the encoder cannot keep up.
