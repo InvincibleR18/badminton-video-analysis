@@ -427,6 +427,10 @@ def draw_shuttle(image, track: list[ShuttlePeak], index: int,
     trail is (a flight colour per frame, how many frames back to reach), or None to
     draw the marker alone.
 
+    landing draws a larger target in LANDING_COLOUR instead of the usual one, and is for
+    the single frame the rally ended on. The frames after it are not the landing and get
+    the ordinary marker, wherever the detector has the shuttle by then.
+
     Nothing is drawn at all below DEMO_MIN_SHUTTLE_CONFIDENCE. No confidence printed
     beside it either - that number is what the panel's first row is for. Where the
     marker is drawn, the trail stops at its ring, so nothing covers the shuttle.
@@ -504,12 +508,18 @@ def demo_frame(frame, track: list[ShuttlePeak], shuttle_index: int,
     because it is the smallest thing here, then the banner on top so it is never
     hidden behind a player.
 
-    shuttle_index is which frame's shuttle position to draw, which is this frame's
-    everywhere except after the landing. There the runner holds it at the landing, so
-    the marker stays on the spot the rally ended on while the winner is read. The
-    detector carries on answering after the shuttle is down - on the reference clip it
-    spends the last thirty frames on the near player's head at confidence 0.7 - and a
-    marker wandering off during the verdict says the opposite of what the verdict says.
+    shuttle_index is which frame's shuttle position to draw: always this frame's own,
+    after the landing as much as before it. The detector carries on answering once the
+    shuttle is down - on the reference clip it spends the last thirty frames on the near
+    player's head at confidence 0.7 - and showing that is the point. This used to be held
+    at the landing so the marker would sit still under the verdict, which reads well only
+    when the landing is right. A held marker cannot be told from a marker on a shuttle
+    that really stayed there, so a landing found in the wrong place looked exactly like
+    one found in the right place, and the video that would have shown the mistake was the
+    one thing that could not.
+
+    landing is true on the one frame the rally ended on and false everywhere else - a cue
+    for that moment, like the banner above it, not a state the picture stays in.
 
     banner is the line across the top for this frame and verdict is the
     (call, outcome, reason) held to the end - see draw_verdict; where both apply the verdict

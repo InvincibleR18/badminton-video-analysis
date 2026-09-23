@@ -782,13 +782,10 @@ def write_demo_video(frames, fps: float, track, court, players, events, landing,
     hits = hit_timelines(marks, events, verdicts, landing, model_hits)
 
     def compose(index: int, show_verdict: bool):
-        # The shuttle, and the flight behind it, are held at the landing from the
-        # landing onwards - see demo_frame.
-        at = index if landing is None else min(index, landing.frame)
         image = demo_frame(
-            frames[index], track, at, court,
+            frames[index], track, index, court,
             poses_by_frame.get(index), banners.get(index),
-            landing=landing is not None and index >= landing.frame,
+            landing=landing is not None and index == landing.frame,
             verdict=(call, outcome, no_call) if show_verdict else None,
             trail=trail,
         )
