@@ -47,9 +47,11 @@ key. If there are none the window closes. If there are, they are listed in the s
 q closes anyway, any other key goes back to marking to fix them, and the next q asks
 the questions again with Enter keeping the answers just given.
 
-WHERE IT SAVES. In a labels folder beside the clip's video folder, one file per clip -
-see rally_labels_path. The file is rewritten after every change and every answer, so
-closing the window early loses nothing.
+WHERE IT SAVES. Beside the clip, under the clip's own name: rally_01.mp4 is labelled
+into rally_01.labels.json in the same folder - see rally_labels_path. One file per
+clip, and no folder has to exist first, so a clip is labellable wherever it was put.
+The file is rewritten after every change and every answer, so closing the window early
+loses nothing.
 
 WHY FRAMES ARE COUNTED THIS WAY. The pipeline numbers frames by reading the video from
 its first frame and counting, and a label can only be checked against it if frame 296

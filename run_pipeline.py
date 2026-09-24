@@ -132,7 +132,12 @@ from utils import (
     write_shuttle_track,
 )
 
-DATASET = "dataset/TrackNetV2_dataset"
+# Where footage lives. DATASET_ROOT holds every collection - the TrackNet clips and
+# the rallies cut from our own recordings alike - and is what a search across all
+# footage walks; DATASET is the TrackNet collection inside it, which the default
+# CLIPS list and the reference clip are quoted against.
+DATASET_ROOT = "dataset"
+DATASET = f"{DATASET_ROOT}/TrackNetV2_dataset"
 OUT_ROOT = "out"
 DEMO_ROOT = f"{OUT_ROOT}/Demo Videos"
 WEIGHTS_PATH = "weights/ckpts/TrackNet_best.pt"
@@ -147,7 +152,7 @@ REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 # key that clip's cached network output is stored under, so two clips sharing one is
 # not a cosmetic clash, it is one clip silently reported with another's answers.
 # Naming from a path below a declared root keeps a label as unique as the file is.
-CLIP_ROOTS = (DATASET, "dataset")
+CLIP_ROOTS = (DATASET, DATASET_ROOT)
 
 # The one rally every threshold in this project was measured against. Written down
 # once, because four scripts each holding their own copy of it is four things to
@@ -273,10 +278,16 @@ def clip_path_parts(video_path: str) -> list[str]:
     a label built from the whole path names one clip.
 
     'video' is the one component dropped, because it names a kind of file rather than
-    a clip: the dataset keeps each match's clips in video/ alongside their labels/ and
-    csv/, which is the same convention utils.rally_labels_path walks to find a clip's
-    labels. It separates nothing, and dropping it is also what keeps every dataset
-    clip's output folder named exactly as it already is.
+    a clip: the TrackNet dataset keeps each match's clips in a video/ folder, so the
+    component is present on every one of those paths and absent from every other
+    camera's, and it separates no two clips from each other. Dropping it is also what
+    keeps every TrackNet clip's output folder named exactly as it already is, and
+    those names are what the cached shuttle track and poses are stored under.
+
+    Note this is no longer tied to where a clip's hand labels live. Labels now sit
+    beside the clip under its own name (utils.rally_labels_path), which asks nothing
+    of the folder; 'video' is dropped here purely because it does not identify a
+    clip.
     """
     path = os.path.normpath(os.path.abspath(os.path.splitext(video_path)[0]))
     roots = sorted((os.path.abspath(root) for root in CLIP_ROOTS), key=len, reverse=True)
@@ -817,10 +828,7 @@ def read_labels_for_panel(video_path: str, n_frames: int, row: dict) -> list[dic
     no label file, or when the file was made on a copy of the clip with a different
     number of frames, where every frame number in it could point at another picture.
     """
-    try:
-        path = rally_labels_path(video_path)
-    except ValueError:      # not in a video folder, so it cannot have labels
-        return None
+    path = rally_labels_path(video_path)
     if not os.path.exists(path):
         return None
     labels = read_rally_labels(path)

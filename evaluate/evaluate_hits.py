@@ -53,7 +53,6 @@ from __future__ import annotations
 
 import csv
 import os
-from glob import glob
 from typing import NamedTuple
 
 import cv2
@@ -68,8 +67,13 @@ from hit_attribution import (
     window_frame_numbers,
 )
 from hit_detection import find_events, find_landing
-from run_pipeline import DATASET, OUT_ROOT, clip_label
-from utils import read_player_poses, read_rally_labels, read_shuttle_track
+from run_pipeline import DATASET_ROOT, OUT_ROOT, clip_label
+from utils import (
+    rally_labels_path,
+    read_player_poses,
+    read_rally_labels,
+    read_shuttle_track,
+)
 
 HITS_CSV = f"{OUT_ROOT}/evaluation/hits.csv"
 SUMMARY_CSV = f"{OUT_ROOT}/evaluation/summary.csv"
@@ -378,14 +382,31 @@ def write_csv(path: str, fields: list[str], rows: list[dict]) -> None:
         out.writerows(rows)
 
 
-def video_path_for_labels(label_path: str) -> str:
-    """The clip a label file belongs to: the inverse of utils.rally_labels_path.
+def labelled_clips() -> list[str]:
+    """Every clip under dataset/ that has been labelled by hand, in path order.
 
-    Assumption: the clips are .mp4, as every clip in the dataset is.
+    Walks for videos and keeps the ones with a label file beside them, rather than
+    walking for label files and working back to the clip. Two reasons. The search is
+    no longer anchored to a folder name, so a clip counts wherever it sits and
+    footage from a new camera is picked up by being labelled rather than by being
+    put somewhere; the old search looked under dataset/TrackNetV2_dataset only, so a
+    labelled clip from any other camera was silently not evaluated. And there is no
+    second path rule to keep in step with rally_labels_path - going this direction
+    the clip is what we start from, so nothing has to reconstruct it.
+
+    Extensions are compared lowercased because this dataset holds both .mp4 and
+    .MP4, and a glob for one of them matches the other only on a case-insensitive
+    filesystem, which is a property of the machine and not of the code.
     """
-    labels_dir, name = os.path.split(label_path)
-    return os.path.join(os.path.dirname(labels_dir), "video",
-                        os.path.splitext(name)[0] + ".mp4")
+    clips = []
+    for folder, _, names in os.walk(DATASET_ROOT):
+        for name in names:
+            if os.path.splitext(name)[1].lower() != ".mp4":
+                continue
+            path = os.path.join(folder, name)
+            if os.path.exists(rally_labels_path(path)):
+                clips.append(path)
+    return sorted(clips)
 
 
 def detect_clip(video_path: str, labels: dict, classifier) -> tuple:
@@ -432,17 +453,17 @@ def detect_clip(video_path: str, labels: dict, classifier) -> tuple:
 
 
 def main():
-    label_paths = glob(f"{DATASET}/**/labels/*.json", recursive=True)
-    clips = sorted((clip_label(video_path_for_labels(p)), p) for p in label_paths)
+    videos = labelled_clips()
+    clips = sorted((clip_label(v), v) for v in videos)
     print(f"{len(clips)} labelled clip(s); loading the hit model", flush=True)
     classifier = load_hit_classifier()
 
     results = []
-    for n, (clip, label_path) in enumerate(clips, 1):
-        labels = read_rally_labels(label_path)
+    for n, (clip, video_path) in enumerate(clips, 1):
+        labels = read_rally_labels(rally_labels_path(video_path))
         try:
             tolerance, motion, motion_landing, model = detect_clip(
-                video_path_for_labels(label_path), labels, classifier)
+                video_path, labels, classifier)
         except (FileNotFoundError, ValueError) as error:
             print(f"[{n}/{len(clips)}] {clip} SKIPPED: {error}", flush=True)
             continue

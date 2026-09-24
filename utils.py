@@ -164,23 +164,30 @@ def read_player_poses(path: str) -> list[PlayerPoses]:
 
 
 def rally_labels_path(video_path: str) -> str:
-    """Where a clip's hand-made labels live: in a labels folder beside the clip's
-    video folder, named after the clip.
+    """Where a clip's hand-made labels live: beside the clip, under the clip's own
+    name.
 
-        .../match1/video/1_01_00.mp4  ->  .../match1/labels/1_01_00.json
+        .../rec_1_rallies/rally_01.mp4  ->  .../rec_1_rallies/rally_01.labels.json
+        .../match1/video/1_01_00.mp4    ->  .../match1/video/1_01_00.labels.json
 
-    The dataset already keeps each clip's shuttle positions the same way, in a csv
-    folder beside video, so a clip's labels are found by the same rule.
+    The rule asks nothing of the folder, so a clip is labellable wherever it sits.
+    This replaced a rule that wrote into a labels folder beside a folder called
+    video, which is how the TrackNet dataset is laid out and nothing else is: a
+    rally cut from a session recording lands in <session>_rallies/ and had no such
+    folder, so it could not be labelled at all without building one by hand for
+    every session. The TrackNet labels were moved to this rule rather than kept
+    working under the old one, so there is a single convention and no code anywhere
+    asks which dataset a clip came from.
 
-    Assumption: the video sits in a folder called video. Raises rather than guessing
-    somewhere else to put the file, because labels written to a place nothing looks
-    for are hours of work that silently go missing.
+    The .labels.json suffix rather than a plain .json leaves the clip's name free for
+    other per-clip files later without either of them having to move again, and says
+    what the file is when read in a folder listing next to the clip.
+
+    Total: every video path has a label path, and this never raises. A clip with no
+    labels yet is one whose label file does not exist, which is the caller's check -
+    it is not a clip the rule cannot describe.
     """
-    folder, name = os.path.split(os.path.normpath(video_path))
-    if os.path.basename(folder) != "video":
-        raise ValueError(f"expected the clip inside a folder called video, got {video_path}")
-    return os.path.join(os.path.dirname(folder), "labels",
-                        os.path.splitext(name)[0] + ".json")
+    return os.path.splitext(os.path.normpath(video_path))[0] + ".labels.json"
 
 
 def write_rally_labels(path: str, labels: dict) -> None:

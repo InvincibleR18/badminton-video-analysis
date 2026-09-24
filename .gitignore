@@ -9,9 +9,13 @@ __pycache__/
 # "dataset/" plus an exception does not work: git never looks inside an ignored
 # folder, so it never sees the exception. Instead: look inside every folder, skip
 # every file, keep label files.
+#
+# A label file sits beside its clip as <clip>.labels.json, so the exception matches
+# on the name rather than on a folder: the clips themselves live wherever the camera
+# they came from put them, and only the suffix is common to all of them.
 dataset/**
 !dataset/**/
-!dataset/**/labels/*.json
+!dataset/**/*.labels.json
 
 # Debug/intermediate pipeline output - regenerable by running the scripts
 out/

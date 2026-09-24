@@ -12,7 +12,10 @@ None of these are in git (see `.gitignore`), so a fresh clone has none of them:
 
 - `venv/` — Python 3.9. Every command below uses `venv/bin/python`.
 - `dataset/TrackNetV2_dataset/` — the clips, laid out as
-  `<Professional|Amateur|Test>/<matchN>/video/<clip>.mp4`.
+  `<Professional|Amateur|Test>/<matchN>/video/<clip>.mp4`. Clips from our own cameras
+  sit elsewhere under `dataset/` in whatever shape they were recorded in; nothing
+  requires a particular layout. A clip's hand labels live beside it as
+  `<clip>.labels.json`, and are the one thing inside `dataset/` that is kept in git.
 - `weights/` — `ckpts/TrackNet_best.pt` (shuttle), `hrnet/` (player pose),
   `kwyoke_hitnet/` (who hit it). `hub/checkpoints/` holds the player detection and
   pose models too, but those download themselves on first use.
