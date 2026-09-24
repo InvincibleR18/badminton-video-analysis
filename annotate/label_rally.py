@@ -6,6 +6,7 @@ A window plays the clip. Each marking key marks the frame on screen at that mome
 
     space        play / pause
     left, right  one frame back / forward
+    a, d         ten frames back / forward
     n            the near player hit the shuttle on this frame
     f            the far player hit the shuttle on this frame
     t            the shot that ends the rally hit the net on this frame
@@ -94,6 +95,14 @@ ENTER = {13, 10}
 # What each marking key records on the frame on screen.
 MARK_KEYS = {"n": "near", "f": "far", "t": "net", "l": "landing"}
 
+# Jumping further than the arrow keys' one frame, as cut_rallies does with the same
+# two letters. Ten is the useful size here: a hit is found by stepping until the
+# shuttle changes direction, and a rally is a few hundred frames, so this crosses the
+# gap between hits in a few presses without passing one. cut_rallies also has z and c
+# for a hundred, which are not copied over: a clip is short enough not to need them,
+# and c already answers the question this window asks at the end.
+STEP_KEYS = {"a": -10, "d": 10}   # in frames
+
 # The keys that answer each finishing question. f means fault in the first and far in
 # the second: only one question is on screen at a time, and n and f already mean near
 # and far while marking.
@@ -117,8 +126,9 @@ GREY = (160, 160, 160)
 RED = (80, 80, 255)
 PANEL = (30, 30, 30)
 
-KEYS_REMINDER = ("space play/pause   left/right step   n near hit   f far hit   "
-                 "t net hit   l landing   x remove   q finish")
+KEYS_REMINDER = ("space play/pause   left/right 1 frame   a/d 10 frames   "
+                 "n near hit   f far hit   t net hit   l landing   x remove   "
+                 "q finish")
 
 # Text size as a fraction of the frame's width, so the panel reads the same on a clip
 # of any size. At 1280 wide this is a font scale of 0.8.
@@ -395,6 +405,10 @@ def label_in_window(frames: list[np.ndarray], fps: float, marks: dict[int, str],
             state["playing"] = False
             move = -1 if key in LEFT_ARROW else 1
             state["frame"] = min(last, max(0, shown + move))
+            continue
+        if letter in STEP_KEYS:
+            state["playing"] = False
+            state["frame"] = min(last, max(0, shown + STEP_KEYS[letter]))
             continue
 
         if letter in MARK_KEYS:
