@@ -83,6 +83,11 @@ from demo_drawing import (
     model_by_frame,
     motion_by_frame,
 )
+from court_detection.lens_calibration import (
+    check_frame_size,
+    load as load_calibration,
+    undistort,
+)
 from hit_attribution import (
     alternation_breaks,
     attribute_hit_events,
@@ -331,7 +336,28 @@ def check_labels_are_distinct(clips: list[str]) -> None:
         raise SystemExit(f"these clips would share one output folder:\n{detail}")
 
 
-def run_background(video_path: str, out_dir: str):
+def calibration_for(video_path: str):
+    """The lens correction for the camera that shot this clip, or None for a camera
+    that does not need one.
+
+    Matched by folder name: a clip under dataset/<camera>/ uses
+    camera/<camera>/lens_calibration.json when that file exists. So the DJI clips are
+    straightened and the phone and dataset clips are left exactly as they were, with
+    no list of which is which to keep in step - adding a calibrated camera is adding
+    its file.
+
+    Deliberately silent when there is no file. Most cameras here do not bend lines
+    enough to matter, and a missing calibration is the normal case, not a fault.
+    """
+    parts = clip_path_parts(video_path)
+    path = f"camera/{parts[0]}/lens_calibration.json" if parts else ""
+    if not path or not os.path.exists(path):
+        return None
+    matrix, coefficients, saved = load_calibration(path)
+    return matrix, coefficients, saved, path
+
+
+def run_background(video_path: str, out_dir: str, calibration=None):
     """The empty court, and the frames it was built from.
 
     Its own folder because both of the stages after it need this image: court
@@ -340,11 +366,19 @@ def run_background(video_path: str, out_dir: str):
     The input frames are kept because the median is only as good as they are. When
     a player stands still through the whole clip they survive into the background,
     and the only way to see that is to look at what went in.
+
+    Straightening happens here rather than on the median afterwards, so the frames
+    written to inputs/ are the ones the median was actually taken over. A background
+    in different geometry from the frames would put the court lines in one place and
+    the play in another.
     """
     inputs_dir = f"{out_dir}/inputs"
     os.makedirs(inputs_dir, exist_ok=True)
 
     frames = sample_frames(video_path, **BACKGROUND_SAMPLING)
+    if calibration is not None:
+        matrix, coefficients = calibration[0], calibration[1]
+        frames = [undistort(frame, matrix, coefficients) for frame in frames]
     for i, frame in enumerate(frames):
         cv2.imwrite(f"{inputs_dir}/input_frame_{i:02d}.png", frame)
 
@@ -946,13 +980,22 @@ def process_clip(video_path: str) -> dict:
     try:
         frames = read_all_frames(video_path)
         fps = cv2.VideoCapture(video_path).get(cv2.CAP_PROP_FPS)
+        # Before any stage looks at them, so every stage sees one geometry. Correcting
+        # only for the court would leave the homography in straightened coordinates
+        # and the shuttle and players in bent ones, and the two would disagree
+        # silently.
+        calibration = calibration_for(video_path)
+        if calibration is not None:
+            check_frame_size(calibration[2], frames[0], calibration[3])
+            print(f"    straightened with {calibration[3]}", flush=True)
+            frames = [undistort(f, calibration[0], calibration[1]) for f in frames]
         height, width = frames[0].shape[:2]
         row["frames"], row["fps"] = len(frames), round(fps, 2)
         # Re-read from the video rather than reusing the frames already in memory.
         # That shortcut is what once put a player in this picture: the median is
         # only as good as the frames chosen for it, and BACKGROUND_SAMPLING chooses
         # them deliberately.
-        background = run_background(video_path, f"{out_dir}/background")
+        background = run_background(video_path, f"{out_dir}/background", calibration)
     except Exception as error:  # nothing downstream can run without these
         row["error"] = f"load: {error}"
         return row
