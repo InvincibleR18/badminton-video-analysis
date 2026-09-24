@@ -197,7 +197,7 @@ def select_court_boundary(
                     if score > best_score:
                         runner_up = max(runner_up, best_score)
                         best_score, tied, n_tied = score, [candidate], 1
-                        leader, n_leading = candidate, 1
+                        leader, leader_rank, n_leading = candidate, _rank(candidate), 1
                         continue
 
                     # Every score counts matches over the same eight model lines, so
@@ -205,10 +205,10 @@ def select_court_boundary(
                     n_tied += 1
                     if len(tied) < _MAX_TIED_KEPT:
                         tied.append(candidate)
-                    on_paint = sum(candidate.corner_on_paint)
-                    if on_paint > sum(leader.corner_on_paint):
-                        leader, n_leading = candidate, 1
-                    elif on_paint == sum(leader.corner_on_paint):
+                    rank = _rank(candidate)
+                    if rank > leader_rank:
+                        leader, leader_rank, n_leading = candidate, rank, 1
+                    elif rank == leader_rank:
                         n_leading += 1
 
     if leader is None:
@@ -228,7 +228,7 @@ def select_court_boundary(
         tied[-1] = leader
     tied_courts = tuple(
         c._replace(runner_up_score=runner_up)
-        for c in sorted(tied, key=lambda c: -sum(c.corner_on_paint))
+        for c in sorted(tied, key=lambda c: tuple(-v for v in _rank(c)))
     )
 
     # A tie and a narrow margin are different failures. A narrow margin is a close
@@ -239,7 +239,9 @@ def select_court_boundary(
         raise CourtCalibrationError(
             f"{n_leading} candidates explain the evidence equally well at "
             f"{best.score:.1%} with {sum(best.corner_on_paint)} of 4 corners on paint "
-            f"each ({n_tied} tied on lines alone); nothing distinguishes them",
+            f"and {_lines_between_corners(best.corners, best.boundary_lines)} of 4 "
+            f"lines between their corners each ({n_tied} tied on lines alone); "
+            f"nothing distinguishes them",
             candidates=tied_courts,
         )
     if best.score - runner_up < min_margin:
@@ -269,6 +271,65 @@ def _plausible_quad(
         if not (-width <= x <= 2 * width and -height <= y <= 2 * height):
             return False
     return _is_convex_quad(corners)
+
+
+def _rank(court: Court) -> tuple[int, int]:
+    """How good a candidate is once the line score has already tied, best last.
+
+    Corners on paint first, because it is the stronger evidence: it asks where a
+    line's paint stops, which a court built on the wrong lines cannot fake. Lines
+    between their corners second, as the tie-break for when that comes out level -
+    which happens when the same corners are off the paint in every candidate, so the
+    count carries no information about which is right.
+    """
+    return (sum(court.corner_on_paint),
+            _lines_between_corners(court.corners, court.boundary_lines))
+
+
+def _lines_between_corners(
+    corners: tuple[tuple[float, float], ...],
+    boundary: tuple[Line, Line, Line, Line],
+) -> int:
+    """How many of the four boundary lines have their paint *between* the two corners
+    they join, rather than off to one side of them.
+
+    The third tie-break, used only when the lines and then the corners both come out
+    level. A real boundary line's paint lies between its two corners: it may stop
+    short of them, which is why the corner test alone can miss this, but it does not
+    sit somewhere else entirely. A line borrowed from another part of the court is
+    collinear enough to be chosen and then has its paint outside that span.
+
+    Measured on rec_2 rally_05 and rally_08, where two candidates each explained all
+    eight lines and each put two of four corners on paint, so the first two tests came
+    out level and the search refused to choose. On both clips the two differ only in
+    the far line, and they differ totally: one candidate's far paint is 100% between
+    its corners and the other's is 0%, with the other three lines at 99% in both. The
+    half-way threshold sits far from either, so it is not a delicate number.
+
+    The corners are far-L, far-R, near-R, near-L, and boundary is far, near, left,
+    right - so each line's own two corners are the pairs below.
+    """
+    pairs = {0: (0, 1), 1: (3, 2), 2: (0, 3), 3: (1, 2)}   # far, near, left, right
+    between = 0
+    for i, line in enumerate(boundary):
+        (x1, y1), (x2, y2) = line.extent
+        start = np.array([x1, y1], dtype=float)
+        along = np.array([x2 - x1, y2 - y1], dtype=float)
+        length = float(np.hypot(*along))
+        if length < 1e-6:
+            continue
+        direction = along / length
+
+        first, second = (np.array(corners[c], dtype=float) for c in pairs[i])
+        a = float((first - start) @ direction)
+        b = float((second - start) @ direction)
+        low, high = min(a, b), max(a, b)
+
+        # How much of the evidence, which runs from 0 to length, falls inside that.
+        overlap = max(0.0, min(length, high) - max(0.0, low))
+        if overlap / length > 0.5:
+            between += 1
+    return between
 
 
 def _corners_on_paint(
