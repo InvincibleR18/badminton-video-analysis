@@ -1033,7 +1033,15 @@ def _run_stages(video_path: str) -> dict:
         if calibration is not None:
             check_frame_size(calibration[2], frames[0], calibration[3])
             print(f"    straightened with {calibration[3]}", flush=True)
-            frames = [undistort(f, calibration[0], calibration[1]) for f in frames]
+            # In place, one frame at a time, rather than building a whole second
+            # list and then rebinding. A 1080p frame is 5.9 MB decoded, so the
+            # list-comprehension form held both copies at once and doubled the
+            # peak: 13 GB for the 1161-frame rally on a 16 GB machine, which is
+            # what sent it into swap and made its shuttle stage take 1255s where a
+            # 1202-frame rally took 210s. Replacing each element as it is
+            # straightened keeps at most one extra frame alive.
+            for i, frame in enumerate(frames):
+                frames[i] = undistort(frame, calibration[0], calibration[1])
         height, width = frames[0].shape[:2]
         row["frames"], row["fps"] = len(frames), round(fps, 2)
         # Re-read from the video rather than reusing the frames already in memory.

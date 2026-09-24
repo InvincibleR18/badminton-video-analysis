@@ -18,6 +18,7 @@ network's whole purpose is to make trajectories smooth.
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 import time
 from typing import NamedTuple
 
@@ -33,6 +34,10 @@ from .tracknet_model import TrackNet
 # frame is squashed to this regardless of the video's own size, so any position
 # the network reports is a position in an image this size and has to be scaled
 # back up before it means anything.
+# Eight is where the resize stops getting faster on this machine's eight
+# performance cores; the two efficiency cores add nothing measurable.
+RESIZE_THREADS = 8
+
 MODEL_WIDTH = 512
 MODEL_HEIGHT = 288
 
@@ -186,10 +191,15 @@ def detect_shuttle_heatmaps_tracknet(
 
     # Channels-first, which is the layout the network wants, done once up front
     # rather than per window: about 290 MB for 650 frames.
+    # Across threads because every frame is independent and, now that to_model_size
+    # hands Pillow a contiguous array, the resize releases the interpreter lock:
+    # measured 8 threads at 3.7 ms/frame against 21.7 on one. map keeps the input
+    # order, so the stack is the same array it always was.
     with timing.detail("shuttle.resize"):
-        frames_chw = np.stack(
-            [np.moveaxis(to_model_size(f), -1, 0) for f in frames]
-        ).astype(np.uint8)
+        with ThreadPoolExecutor(max_workers=RESIZE_THREADS) as pool:
+            frames_chw = np.stack(list(
+                pool.map(lambda f: np.moveaxis(to_model_size(f), -1, 0), frames)
+            )).astype(np.uint8)
     median_chw = np.moveaxis(to_model_size(median), -1, 0).astype(np.uint8)
 
     starts = _window_starts(n_frames, seq_len, window_step)
