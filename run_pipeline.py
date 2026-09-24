@@ -57,6 +57,8 @@ from glob import glob
 import cv2
 import numpy as np
 
+import timing
+
 from court_detection import (
     BACKGROUND_SAMPLING,
     Court,
@@ -951,6 +953,34 @@ def write_summary(path: str, rows: list[dict]) -> None:
 
 
 def process_clip(video_path: str) -> dict:
+    """Every stage for one clip, timed.
+
+    The stages are wrapped rather than re-indented into a timing block so that
+    this file's diff stays about timing. The spans go to their own file beside
+    the clip's other output, because a single duration column can never show two
+    stages that ran at once, and showing that is the point of recording spans.
+    """
+    spans = timing.Spans()
+    with timing.clip(spans):
+        row = _run_stages(video_path)
+    row["t_wall"] = round(spans.wall(), 1)
+    for name in ("load", "court", "shuttle", "poses", "hits", "attr",
+                 "outcome", "demo"):
+        seconds = spans.busy(name)
+        row[f"t_{name}"] = round(seconds, 1) if seconds else ""
+    # Only the detail spans know which work ended on the GPU, so without them
+    # there is nothing to measure and these stay blank. Reporting 0 busy and a
+    # full run idle would not be a missing number, it would be a wrong one.
+    if timing.DETAIL:
+        row["gpu_busy"] = round(spans.gpu_busy(), 1)
+        row["gpu_idle"] = round(spans.gpu_idle(), 1)
+    row["overlap"] = round(spans.overlap(), 1)
+    row["peak_rss_gb"] = round(spans.peak_rss_gb(), 2)
+    spans.write(f"{OUT_ROOT}/{row['clip']}/timing_spans.csv")
+    return row
+
+
+def _run_stages(video_path: str) -> dict:
     """Every stage for one clip. Never raises: a failure becomes a row.
 
     The stages are guarded separately because they are independent. Hit detection
@@ -981,10 +1011,18 @@ def process_clip(video_path: str) -> dict:
         "marginal": "", "margin_m": "", "margin_steps": "", "uncertainty_m": "",
         "winner": "", "winner_rule": "", "last_hitter": "",
         "last_hit_crossed_net": "", "error": "",
+        # Seconds per stage, plus what the clip cost as a whole. t_wall is the
+        # clock on the wall; the stage columns sum to it only while the pipeline
+        # is serial, and the gap once it is not is the overlap that bought the
+        # speed. gpu_idle is wall clock minus the time the GPU was busy.
+        "t_wall": "", "t_load": "", "t_court": "", "t_shuttle": "", "t_poses": "",
+        "t_hits": "", "t_attr": "", "t_outcome": "", "t_demo": "",
+        "gpu_busy": "", "gpu_idle": "", "overlap": "", "peak_rss_gb": "",
     }
     out_dir = f"{OUT_ROOT}/{row['clip']}"
 
     try:
+      with timing.span('load'):
         frames = read_all_frames(video_path)
         fps = cv2.VideoCapture(video_path).get(cv2.CAP_PROP_FPS)
         # Before any stage looks at them, so every stage sees one geometry. Correcting
@@ -1008,14 +1046,16 @@ def process_clip(video_path: str) -> dict:
         return row
 
     try:
-        court = run_court(background, f"{out_dir}/court_detection", row)
+        with timing.span('court'):
+            court = run_court(background, f"{out_dir}/court_detection", row)
     except Exception:
         court = None
         row["error"] = f"court: {traceback.format_exc(limit=1).strip()}"
 
     try:
-        track = run_shuttle(frames, background, fps,
-                            f"{out_dir}/shuttle_detection", row)
+        with timing.span('shuttle'):
+            track = run_shuttle(frames, background, fps,
+                                f"{out_dir}/shuttle_detection", row)
     except Exception:
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
             f"shuttle: {traceback.format_exc(limit=1).strip()}"
@@ -1030,15 +1070,17 @@ def process_clip(video_path: str) -> dict:
             "poses: skipped, no court"
     else:
         try:
-            players = run_poses(frames, court, fps, f"{out_dir}/player_pose", row)
+            with timing.span('poses'):
+                players = run_poses(frames, court, fps, f"{out_dir}/player_pose", row)
         except Exception:
             row["error"] = (row["error"] + " | " if row["error"] else "") + \
                 f"poses: {traceback.format_exc(limit=1).strip()}"
 
     hits_ok = True
     try:
-        events, landing = run_hits(track, fps, width, height,
-                                   f"{out_dir}/hit_detection", row)
+        with timing.span('hits'):
+            events, landing = run_hits(track, fps, width, height,
+                                       f"{out_dir}/hit_detection", row)
     except Exception:
         hits_ok, events, landing = False, [], None
         row["error"] = (row["error"] + " | " if row["error"] else "") + \
@@ -1047,9 +1089,10 @@ def process_clip(video_path: str) -> dict:
     verdicts = model_hits = probs = claim_frames = None
     if players is not None and court is not None and hits_ok:
         try:
-            verdicts, model_hits, probs, claim_frames = run_attribution(
-                track, players, events, width, height,
-                f"{out_dir}/hit_attribution", row)
+            with timing.span('attr'):
+                verdicts, model_hits, probs, claim_frames = run_attribution(
+                    track, players, events, width, height,
+                    f"{out_dir}/hit_attribution", row)
         except Exception:
             row["error"] = (row["error"] + " | " if row["error"] else "") + \
                 f"attribution: {traceback.format_exc(limit=1).strip()}"
@@ -1068,15 +1111,17 @@ def process_clip(video_path: str) -> dict:
             f"outcome: skipped, no {'court' if court is None else 'landing'}"
     else:
         try:
-            _, call, outcome = run_outcome(
-                frames, track, events, landing, verdicts, court,
-                f"{out_dir}/outcome_prediction", row)
+            with timing.span('outcome'):
+                _, call, outcome = run_outcome(
+                    frames, track, events, landing, verdicts, court,
+                    f"{out_dir}/outcome_prediction", row)
         except Exception:
             no_call = "the outcome stage failed"
             row["error"] = (row["error"] + " | " if row["error"] else "") + \
                 f"outcome: {traceback.format_exc(limit=1).strip()}"
 
     try:
+      with timing.span('demo'):
         write_demo_video(frames, fps, track, court, players, events, landing, verdicts,
                          model_hits, probs, claim_frames, call, outcome, no_call,
                          read_labels_for_panel(video_path, len(frames), row),
@@ -1118,6 +1163,14 @@ def main():
               f"winner={row['winner'] or 'none'} "
               f"(by {row['winner_rule'] or '-'})  "
               f"{row['error']}", flush=True)
+        # The time line is separate from the result line above because it answers a
+        # different question, and because a run being read for results should not
+        # have to step over seconds-per-stage to find the winner.
+        print(f"    {row['t_wall']}s total | load {row['t_load']} court {row['t_court']} "
+              f"shuttle {row['t_shuttle']} poses {row['t_poses']} demo {row['t_demo']} "
+              + (f"| gpu busy {row['gpu_busy']} idle {row['gpu_idle']} "
+                 if timing.DETAIL else "")
+              + f"| peak {row['peak_rss_gb']} GB", flush=True)
 
     print(f"\nsaved {OUT_ROOT}/summary.csv; demo videos in {DEMO_ROOT}/")
 

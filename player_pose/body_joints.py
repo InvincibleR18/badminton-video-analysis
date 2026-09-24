@@ -28,6 +28,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+import timing
+
 # Both models are downloaded on first use, and this is what decides where to. Without
 # it they land in ~/.cache/rtmlib, which is invisible from the project - the shuttle
 # network's weights are in weights/, and a second set of weights living somewhere
@@ -158,10 +160,11 @@ def detect_person_boxes_yolox(frames: list[np.ndarray]) -> list[np.ndarray]:
         backend="onnxruntime",
         device=POSE_DEVICE,
     )
-    return [
-        np.asarray(detector(frame), dtype=np.float64).reshape(-1, 4)
-        for frame in frames
-    ]
+    with timing.detail("poses.detect", gpu=True):
+        return [
+            np.asarray(detector(frame), dtype=np.float64).reshape(-1, 4)
+            for frame in frames
+        ]
 
 
 def estimate_joints(
@@ -188,13 +191,16 @@ def estimate_joints_hrnet(
     """
     from mmpose.apis import inference_topdown, init_model
 
-    model = init_model(str(HRNET_CONFIG), str(HRNET_WEIGHTS), device=POSE_DEVICE)
+    with timing.detail("poses.load_hrnet"):
+        model = init_model(str(HRNET_CONFIG), str(HRNET_WEIGHTS), device=POSE_DEVICE)
     people_per_frame = []
     for frame, boxes in zip(frames, boxes_per_frame):
         if len(boxes) == 0:
             people_per_frame.append([])
             continue
-        found = inference_topdown(model, frame, boxes[:, :4], bbox_format="xyxy")
+        with timing.detail("poses.joints", gpu=True):
+            found = inference_topdown(model, frame, boxes[:, :4],
+                                      bbox_format="xyxy")
         people_per_frame.append([
             PersonPose(
                 box=(float(b[0]), float(b[1]), float(b[2]), float(b[3])),

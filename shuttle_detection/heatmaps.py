@@ -22,6 +22,8 @@ import time
 from typing import NamedTuple
 
 import numpy as np
+
+import timing
 import torch
 from PIL import Image
 
@@ -177,9 +179,10 @@ def detect_shuttle_heatmaps_tracknet(
 
     # Channels-first, which is the layout the network wants, done once up front
     # rather than per window: about 290 MB for 650 frames.
-    frames_chw = np.stack(
-        [np.moveaxis(to_model_size(f), -1, 0) for f in frames]
-    ).astype(np.uint8)
+    with timing.detail("shuttle.resize"):
+        frames_chw = np.stack(
+            [np.moveaxis(to_model_size(f), -1, 0) for f in frames]
+        ).astype(np.uint8)
     median_chw = np.moveaxis(to_model_size(median), -1, 0).astype(np.uint8)
 
     starts = _window_starts(n_frames, seq_len, window_step)
@@ -200,17 +203,23 @@ def detect_shuttle_heatmaps_tracknet(
     started = time.perf_counter()
     for batch_no, batch_start in enumerate(range(0, len(starts), batch_size)):
         batch = starts[batch_start:batch_start + batch_size]
-        stacked = np.stack([
-            _build_window(frames_chw, median_chw, s, seq_len, bg_mode) for s in batch
-        ])
-        with torch.no_grad():
-            predicted = model(torch.from_numpy(stacked).to(device)).cpu().numpy()
+        with timing.detail("shuttle.build"):
+            stacked = np.stack([
+                _build_window(frames_chw, median_chw, s, seq_len, bg_mode)
+                for s in batch
+            ])
+        with timing.detail("shuttle.copy"):
+            on_device = torch.from_numpy(stacked).to(device)
+        with timing.detail("shuttle.forward", gpu=True):
+            with torch.no_grad():
+                predicted = model(on_device).cpu().numpy()
 
-        for window_start, heatmaps in zip(batch, predicted):
-            for position in range(seq_len):
-                frame_i = window_start + position
-                total[frame_i] += heatmaps[position] * weights[position]
-                weight_used[frame_i] += weights[position]
+        with timing.detail("shuttle.accumulate"):
+            for window_start, heatmaps in zip(batch, predicted):
+                for position in range(seq_len):
+                    frame_i = window_start + position
+                    total[frame_i] += heatmaps[position] * weights[position]
+                    weight_used[frame_i] += weights[position]
 
         if batch_no == 0:
             _report_speed(started, len(batch), len(starts), n_frames, seq_len)
