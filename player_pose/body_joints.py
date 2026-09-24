@@ -146,6 +146,20 @@ class PersonPose(NamedTuple):
         return float(np.mean(self.joint_scores))
 
 
+# Both networks are built once per process and kept, rather than once per clip.
+#
+# A run over the whole dataset does every clip in one process, and rebuilding these
+# each time is pure repetition: measured about 10.8s to load HRNet's weights and
+# about 5s for onnxruntime to compile the detector for CoreML, per clip. Across 31
+# rallies that is roughly eight minutes spent loading the same two files.
+#
+# Keyed by nothing because nothing varies - the weights, the input sizes and the
+# device are all module constants. Holding them costs about 350 MB, against frames
+# that already run to gigabytes.
+_detector = None
+_joint_model = None
+
+
 def detect_person_boxes_yolox(frames: list[np.ndarray]) -> list[np.ndarray]:
     """Every person the detector can find in each frame, as (n, 4) boxes.
 
@@ -153,13 +167,17 @@ def detect_person_boxes_yolox(frames: list[np.ndarray]) -> list[np.ndarray]:
     players and crowd alike; sorting out which two are playing needs the court and
     happens in assignment.
     """
-    detector = YOLOX(
-        onnx_model=DETECTOR_URL,
-        model_input_size=DETECTOR_INPUT_SIZE,
-        score_thr=MIN_BOX_SCORE,
-        backend="onnxruntime",
-        device=POSE_DEVICE,
-    )
+    global _detector
+    if _detector is None:
+        with timing.detail("poses.load_detector"):
+            _detector = YOLOX(
+                onnx_model=DETECTOR_URL,
+                model_input_size=DETECTOR_INPUT_SIZE,
+                score_thr=MIN_BOX_SCORE,
+                backend="onnxruntime",
+                device=POSE_DEVICE,
+            )
+    detector = _detector
     with timing.detail("poses.detect", gpu=True):
         return [
             np.asarray(detector(frame), dtype=np.float64).reshape(-1, 4)
@@ -218,12 +236,16 @@ def estimate_joints_hrnet(
     from mmengine.registry import init_default_scope
     from mmpose.apis import init_model
 
-    with timing.detail("poses.load_hrnet"):
-        model = init_model(str(HRNET_CONFIG), str(HRNET_WEIGHTS), device=POSE_DEVICE)
-        scope = model.cfg.get("default_scope", "mmpose")
-        if scope is not None:
-            init_default_scope(scope)
-        pipeline = Compose(model.cfg.test_dataloader.dataset.pipeline)
+    global _joint_model
+    if _joint_model is None:
+        with timing.detail("poses.load_hrnet"):
+            model = init_model(str(HRNET_CONFIG), str(HRNET_WEIGHTS),
+                               device=POSE_DEVICE)
+            scope = model.cfg.get("default_scope", "mmpose")
+            if scope is not None:
+                init_default_scope(scope)
+            _joint_model = (model, Compose(model.cfg.test_dataloader.dataset.pipeline))
+    model, pipeline = _joint_model
 
     # One entry per person to find, flattened across frames so a batch can span
     # them. Frames with nobody on court contribute nothing and keep their empty
