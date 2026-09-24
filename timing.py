@@ -134,7 +134,13 @@ class Spans:
         return sum(r[2] - r[1] for r in self.rows) - self._covered(self.rows)
 
     def peak_rss_gb(self) -> float:
-        """Largest resident memory this process has reached, in GB.
+        """Largest resident memory *this process* has reached, in GB.
+
+        A high-water mark for the process, not for the clip, and it cannot be reset.
+        A run of many clips therefore reports the same figure against every clip
+        from the worst one onwards - it says how close the run came to the machine's
+        16 GB, not which clip got there. Read it per run, or run one clip, and read
+        the timing_spans file for anything per clip.
 
         macOS reports ru_maxrss in bytes; Linux reports kilobytes.
         """

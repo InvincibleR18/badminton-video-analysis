@@ -979,7 +979,7 @@ def process_clip(video_path: str) -> dict:
         row["gpu_busy"] = round(spans.gpu_busy(), 1)
         row["gpu_idle"] = round(spans.gpu_idle(), 1)
     row["overlap"] = round(spans.overlap(), 1)
-    row["peak_rss_gb"] = round(spans.peak_rss_gb(), 2)
+    row["run_peak_rss_gb"] = round(spans.peak_rss_gb(), 2)
     spans.write(f"{OUT_ROOT}/{row['clip']}/timing_spans.csv")
     return row
 
@@ -1021,7 +1021,7 @@ def _run_stages(video_path: str) -> dict:
         # speed. gpu_idle is wall clock minus the time the GPU was busy.
         "t_wall": "", "t_load": "", "t_court": "", "t_shuttle": "", "t_poses": "",
         "t_hits": "", "t_attr": "", "t_outcome": "", "t_demo": "",
-        "gpu_busy": "", "gpu_idle": "", "overlap": "", "peak_rss_gb": "",
+        "gpu_busy": "", "gpu_idle": "", "overlap": "", "run_peak_rss_gb": "",
     }
     out_dir = f"{OUT_ROOT}/{row['clip']}"
 
@@ -1184,7 +1184,7 @@ def main():
               f"shuttle {row['t_shuttle']} poses {row['t_poses']} demo {row['t_demo']} "
               + (f"| gpu busy {row['gpu_busy']} idle {row['gpu_idle']} "
                  if timing.DETAIL else "")
-              + f"| peak {row['peak_rss_gb']} GB", flush=True)
+              + f"| run peak {row['run_peak_rss_gb']} GB", flush=True)
 
     print(f"\nsaved {OUT_ROOT}/summary.csv; demo videos in {DEMO_ROOT}/")
 
