@@ -1,0 +1,59 @@
+{
+  "camera": "DJI Osmo Action 5 Pro",
+  "fov_mode": "Wide",
+  "frame_size": [
+    1920,
+    1080
+  ],
+  "model": "k1,k2",
+  "camera_matrix": [
+    [
+      796.8731250316646,
+      0.0,
+      939.9422991202066
+    ],
+    [
+      0.0,
+      802.9224333659919,
+      529.5193164224285
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "distortion_coefficients": [
+    -0.12675108222043335,
+    0.01684549573407544,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "rms_reprojection_error_px": 0.33961861308263847,
+  "solved_from": [
+    "dji_chessboard.MP4",
+    "dji_chessboard_2.MP4",
+    "dji_chessboard_3.MP4"
+  ],
+  "pattern": {
+    "inner_corners": [
+      7,
+      7
+    ],
+    "note": "green 8x8 roll-up chess board; square size not needed for undistortion"
+  },
+  "validation": {
+    "held_out_views": 270,
+    "board_line_straightness_px": {
+      "0-150": 0.32,
+      "150-300": 0.25,
+      "300-450": 0.23,
+      "450-600": 0.26,
+      "600-750": 0.3
+    },
+    "court_near_baseline": "merged as 2 separate lines before, 1 line (100% paint-backed) after",
+    "court_corners_on_paint": "2 of 4 before, 3 of 4 after (far-left corner's paint is occluded)"
+  },
+  "usage": "undistort with getOptimalNewCameraMatrix(alpha=0.0); alpha=1.0 was tested and makes court detection fail"
+}
