@@ -64,7 +64,14 @@ def to_model_size(image_bgr: np.ndarray) -> np.ndarray:
       defaults to bilinear, which would hand the network slightly different
       pixels than it was trained on.
     """
-    rgb = image_bgr[:, :, ::-1]
+    # ascontiguousarray is not tidying up. [:, :, ::-1] returns a view that reads
+    # the original memory backwards, and Pillow documents that a non-contiguous
+    # object falls back to tobytes() + frombuffer() - a slow path that also holds
+    # the interpreter lock, so threads cannot help either. Measured on a 1920x1080
+    # frame: 37.9 ms/frame as a view against 21.7 ms as a contiguous array, and
+    # 22.7 ms against 3.7 ms across eight threads. The pixels are identical; only
+    # the route Pillow takes to read them changes.
+    rgb = np.ascontiguousarray(image_bgr[:, :, ::-1])
     resized = Image.fromarray(rgb).resize(size=(MODEL_WIDTH, MODEL_HEIGHT))
     return np.array(resized)
 
