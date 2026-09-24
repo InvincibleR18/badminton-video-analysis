@@ -406,8 +406,15 @@ def run_court(background, out_dir: str, row: dict) -> Court | None:
     confused for each other, and that only a picture answers.
     """
     os.makedirs(out_dir, exist_ok=True)
-    # Written only when there is a tie, so clear any left by a run that had one.
-    for stale in glob(f"{out_dir}/tied_candidate_*.png"):
+    # Every picture below is written only on the path that produces it: the tied
+    # candidates only when courts tied, the court only when one was found. Left
+    # alone, a failing run keeps showing the court a previous run found, and the
+    # folder reads as a success with a stale answer in it - which has already sent
+    # us chasing a corner that had moved days earlier. Clear them first so the
+    # folder only ever holds what this run actually decided.
+    for stale in (glob(f"{out_dir}/tied_candidate_*.png")
+                  + glob(f"{out_dir}/court.png")
+                  + glob(f"{out_dir}/court_corners_zoom.png")):
         os.remove(stale)
 
     mask = create_line_mask_by_local_contrast(background)
