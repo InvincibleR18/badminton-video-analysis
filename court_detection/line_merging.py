@@ -62,7 +62,7 @@ def merge_collinear_segments(
     segments: list[tuple[int, int, int, int]],
     mask: np.ndarray,
     angle_tol_deg: float = 2.5,
-    offset_tol_frac: float = 0.012,
+    offset_tol_frac: float = 0.010,
     max_gap_frac: float = 0.06,
     fit_band_px: float = 4.0,
 ) -> list[Line]:
@@ -83,8 +83,20 @@ def merge_collinear_segments(
 
     offset_tol_frac must stay below the smallest real gap between two distinct
     court lines, or two of them merge into one and the loser disappears from the
-    candidate set entirely. At 720p the tightest pair measured is 11px, so the
-    default works out well under that.
+    candidate set entirely. Note the comparison is against the *seed* segment of
+    the group, not against the line it is finally re-fitted to, so leave room for
+    about a pixel of wobble on top of the gap itself.
+
+    The tightest pair measured is the far baseline against the far doubles long
+    service line on the DJI's wider framing: 12.6px at 1080p, against 11px here.
+    It used to be 13px, which sat inside that gap's own half-pixel spread and cost
+    four clips of one recording their far baseline - one of them by a hundredth of
+    a pixel - while nine clips of the same unmoved camera were unaffected.
+
+    A fixed fraction of frame height is the wrong shape for this: how far apart
+    two court lines look depends on how much of the frame the court fills. A
+    camera placed further back walks into the same wall again, and the real fix
+    is to split a group whose members form two distinct stripes.
 
     Each surviving line is finally re-fitted to the mask pixels lying within
     fit_band_px of it. That puts the line at the centre of the painted stripe by
