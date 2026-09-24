@@ -39,7 +39,8 @@ CURRENT = "out"
 # it took or how confident it was. These must be equal at both tiers: they are the
 # answers, and a speed change that moves one has changed the result.
 DECISION_COLUMNS = [
-    "frames", "fps", "court_ok", "serve_frame", "n_events", "event_frames",
+    "frames", "fps", "court_ok", "court_score", "court_runner_up",
+    "serve_frame", "n_events", "event_frames",
     "landing_frame", "attr_near", "attr_far", "attr_nohit", "attr_breaks",
     "model_hits", "landing_x_m", "landing_y_m", "landing_side", "call",
     "marginal", "winner", "winner_rule", "last_hitter", "last_hit_crossed_net",
