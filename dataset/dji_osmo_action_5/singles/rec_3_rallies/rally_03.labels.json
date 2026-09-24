@@ -1,0 +1,24 @@
+{
+  "frames": 1202,
+  "marks": [
+    {"frame": 58, "kind": "serve", "player": "far"},
+    {"frame": 121, "kind": "hit", "player": "near"},
+    {"frame": 219, "kind": "hit", "player": "far"},
+    {"frame": 310, "kind": "hit", "player": "near"},
+    {"frame": 348, "kind": "hit", "player": "far"},
+    {"frame": 408, "kind": "hit", "player": "near"},
+    {"frame": 444, "kind": "hit", "player": "far"},
+    {"frame": 506, "kind": "hit", "player": "near"},
+    {"frame": 597, "kind": "hit", "player": "far"},
+    {"frame": 656, "kind": "hit", "player": "near"},
+    {"frame": 719, "kind": "hit", "player": "far"},
+    {"frame": 803, "kind": "hit", "player": "near"},
+    {"frame": 890, "kind": "hit", "player": "far"},
+    {"frame": 966, "kind": "hit", "player": "near"},
+    {"frame": 1070, "kind": "hit", "player": "far"},
+    {"frame": 1129, "kind": "hit", "player": "near"},
+    {"frame": 1162, "kind": "landing"}
+  ],
+  "result": "correct",
+  "winner": "near"
+}

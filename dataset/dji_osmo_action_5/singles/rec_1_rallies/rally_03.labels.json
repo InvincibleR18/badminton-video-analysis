@@ -1,0 +1,16 @@
+{
+  "frames": 630,
+  "marks": [
+    {"frame": 28, "kind": "serve", "player": "far"},
+    {"frame": 83, "kind": "hit", "player": "near"},
+    {"frame": 149, "kind": "hit", "player": "far"},
+    {"frame": 256, "kind": "hit", "player": "near"},
+    {"frame": 318, "kind": "hit", "player": "far"},
+    {"frame": 392, "kind": "hit", "player": "near"},
+    {"frame": 447, "kind": "hit", "player": "far"},
+    {"frame": 512, "kind": "hit", "player": "near"},
+    {"frame": 595, "kind": "landing"}
+  ],
+  "result": "fault",
+  "winner": "far"
+}

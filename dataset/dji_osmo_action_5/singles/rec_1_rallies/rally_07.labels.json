@@ -1,0 +1,11 @@
+{
+  "frames": 291,
+  "marks": [
+    {"frame": 36, "kind": "serve", "player": "near"},
+    {"frame": 114, "kind": "hit", "player": "far"},
+    {"frame": 196, "kind": "hit", "player": "near"},
+    {"frame": 241, "kind": "landing"}
+  ],
+  "result": "correct",
+  "winner": "near"
+}

@@ -1,0 +1,14 @@
+{
+  "frames": 491,
+  "marks": [
+    {"frame": 48, "kind": "serve", "player": "far"},
+    {"frame": 100, "kind": "hit", "player": "near"},
+    {"frame": 128, "kind": "hit", "player": "far"},
+    {"frame": 180, "kind": "hit", "player": "near"},
+    {"frame": 268, "kind": "hit", "player": "far"},
+    {"frame": 342, "kind": "hit", "player": "near"},
+    {"frame": 461, "kind": "landing"}
+  ],
+  "result": "fault",
+  "winner": "far"
+}
