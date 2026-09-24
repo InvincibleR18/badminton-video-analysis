@@ -89,6 +89,8 @@ from court_detection.lens_calibration import (
     check_frame_size,
     load as load_calibration,
     undistort,
+    undistort_maps,
+    undistort_with_maps,
 )
 from hit_attribution import (
     alternation_breaks,
@@ -380,7 +382,9 @@ def run_background(video_path: str, out_dir: str, calibration=None):
     frames = sample_frames(video_path, **BACKGROUND_SAMPLING)
     if calibration is not None:
         matrix, coefficients = calibration[0], calibration[1]
-        frames = [undistort(frame, matrix, coefficients) for frame in frames]
+        maps = undistort_maps(matrix, coefficients,
+                              frames[0].shape[1], frames[0].shape[0])
+        frames = [undistort_with_maps(frame, maps) for frame in frames]
     for i, frame in enumerate(frames):
         cv2.imwrite(f"{inputs_dir}/input_frame_{i:02d}.png", frame)
 
@@ -1040,8 +1044,10 @@ def _run_stages(video_path: str) -> dict:
             # what sent it into swap and made its shuttle stage take 1255s where a
             # 1202-frame rally took 210s. Replacing each element as it is
             # straightened keeps at most one extra frame alive.
+            maps = undistort_maps(calibration[0], calibration[1],
+                                  frames[0].shape[1], frames[0].shape[0])
             for i, frame in enumerate(frames):
-                frames[i] = undistort(frame, calibration[0], calibration[1])
+                frames[i] = undistort_with_maps(frame, maps)
         height, width = frames[0].shape[:2]
         row["frames"], row["fps"] = len(frames), round(fps, 2)
         # Re-read from the video rather than reusing the frames already in memory.
