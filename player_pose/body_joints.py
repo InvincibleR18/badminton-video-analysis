@@ -181,6 +181,18 @@ def estimate_joints(
     return estimate_joints_rtmpose(frames, boxes_per_frame)
 
 
+# How many person crops go to the joint model in one call.
+#
+# Measured on this machine: 85.1 ms per person at batch 1, 62.5 at 2, 51.8 at 4,
+# 48.7 at 8, 39.8 at 16. A 384x288 crop is far too small to fill the GPU on its
+# own, so the win here is real - unlike the shuttle network, whose 288x512 input
+# already saturates it and which gains 5% from the same change.
+#
+# 16 costs about 21 MB of crops in flight, which is nothing beside the frames
+# already held, and is where the curve flattens.
+POSE_BATCH = 16
+
+
 def estimate_joints_hrnet(
     frames: list[np.ndarray], boxes_per_frame: list[np.ndarray]
 ) -> list[list[PersonPose]]:
@@ -188,28 +200,65 @@ def estimate_joints_hrnet(
 
     Imported inside the function because MMPose pulls in torch, mmcv and mmdet, and a
     run using RTMPose should not pay for that or fail if it is missing.
+
+    Crops from many frames go to the network together rather than one frame at a
+    time. This is inference_topdown's own code path with the batch made bigger:
+    the same transform pipeline produces the crops, so what the network sees is
+    unchanged, and only how many it sees at once differs. Two costs go away.
+
+    The first is the GPU being fed a single 384x288 crop at a time, which does not
+    come close to filling it.
+
+    The second is that inference_topdown rebuilds the whole transform pipeline on
+    every call - once per frame, so several hundred times a rally - along with
+    re-setting the global registry scope. Both are hoisted out here and done once.
     """
-    from mmpose.apis import inference_topdown, init_model
+    import torch
+    from mmengine.dataset import Compose, pseudo_collate
+    from mmengine.registry import init_default_scope
+    from mmpose.apis import init_model
 
     with timing.detail("poses.load_hrnet"):
         model = init_model(str(HRNET_CONFIG), str(HRNET_WEIGHTS), device=POSE_DEVICE)
-    people_per_frame = []
-    for frame, boxes in zip(frames, boxes_per_frame):
-        if len(boxes) == 0:
-            people_per_frame.append([])
-            continue
+        scope = model.cfg.get("default_scope", "mmpose")
+        if scope is not None:
+            init_default_scope(scope)
+        pipeline = Compose(model.cfg.test_dataloader.dataset.pipeline)
+
+    # One entry per person to find, flattened across frames so a batch can span
+    # them. Frames with nobody on court contribute nothing and keep their empty
+    # list, which is what the old loop did by skipping them.
+    jobs = [(i, box) for i, boxes in enumerate(boxes_per_frame)
+            for box in np.asarray(boxes)[:, :4]]
+    people_per_frame: list[list[PersonPose]] = [[] for _ in frames]
+
+    for start in range(0, len(jobs), POSE_BATCH):
+        chunk = jobs[start:start + POSE_BATCH]
+        with timing.detail("poses.crop"):
+            data_list = []
+            for frame_i, box in chunk:
+                data_info = dict(img=frames[frame_i])
+                data_info["bbox"] = box[None]                      # shape (1, 4)
+                data_info["bbox_score"] = np.ones(1, dtype=np.float32)
+                data_info.update(model.dataset_meta)
+                data_list.append(pipeline(data_info))
+            batch = pseudo_collate(data_list)
+
         with timing.detail("poses.joints", gpu=True):
-            found = inference_topdown(model, frame, boxes[:, :4],
-                                      bbox_format="xyxy")
-        people_per_frame.append([
-            PersonPose(
-                box=(float(b[0]), float(b[1]), float(b[2]), float(b[3])),
-                joints=np.asarray(r.pred_instances.keypoints[0], dtype=np.float64),
-                joint_scores=np.asarray(r.pred_instances.keypoint_scores[0],
+            with torch.no_grad():
+                found = model.test_step(batch)
+
+        # Results come back in the order they were sent, and jobs were built in
+        # frame order, so appending here rebuilds each frame's list in its
+        # original box order.
+        for (frame_i, box), result in zip(chunk, found):
+            people_per_frame[frame_i].append(PersonPose(
+                box=(float(box[0]), float(box[1]), float(box[2]), float(box[3])),
+                joints=np.asarray(result.pred_instances.keypoints[0],
+                                  dtype=np.float64),
+                joint_scores=np.asarray(result.pred_instances.keypoint_scores[0],
                                         dtype=np.float64),
-            )
-            for b, r in zip(boxes, found)
-        ])
+            ))
     return people_per_frame
 
 
