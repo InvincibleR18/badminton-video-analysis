@@ -139,6 +139,7 @@ class ClipResult(NamedTuple):
     motion_landing: int | None
     model: list[Detection]
     model_pairs: dict[int, int]
+    source: str = ""                    # the collection, for the subtotal rows
 
 
 def pair_hits(labelled: list[int], detected: list[int], tolerance: int) -> dict[int, int]:
@@ -163,7 +164,8 @@ def pair_hits(labelled: list[int], detected: list[int], tolerance: int) -> dict[
 
 
 def evaluate_clip(clip: str, labels: dict, tolerance: int, motion: list[Detection],
-                  motion_landing: int | None, model: list[Detection]) -> ClipResult:
+                  motion_landing: int | None, model: list[Detection],
+                  source: str = "") -> ClipResult:
     """Score one clip's motion hits, motion landing and model hits against its labels.
 
     motion must not include the landing: it is scored as a landing, not as a hit.
@@ -180,6 +182,7 @@ def evaluate_clip(clip: str, labels: dict, tolerance: int, motion: list[Detectio
         motion_landing=motion_landing,
         model=model,
         model_pairs=pair_hits(hit_frames, [d.frame for d in model], tolerance),
+        source=source,
     )
 
 
@@ -292,17 +295,35 @@ def summary_row(r: ClipResult) -> dict:
     }
 
 
-def total_row(results: list[ClipResult]) -> dict:
-    """The counts for all clips together."""
+def group_row(results: list[ClipResult], name: str) -> dict:
+    """The counts for a group of clips together, under one name."""
     rows = [summary_row(r) for r in results]
     counted = {field for _, columns in SUMMARY_TABLES for _, field in columns}
     total = {field: sum(row[field] for row in rows)
              for field in counted - {"motion_landing"}}
     exact = sum(row["motion_landing"] == "exact" for row in rows)
     tolerances = sorted({r.tolerance for r in results})
-    return {"clip": "all clips",
+    return {"clip": name,
             "tolerance_frames": " / ".join(str(t) for t in tolerances),
             **total, "motion_landing": f"{exact}/{len(rows)} exact"}
+
+
+def total_row(results: list[ClipResult]) -> dict:
+    """The counts for all clips together."""
+    return group_row(results, "all clips")
+
+
+def footer_rows(results: list[ClipResult]) -> list[dict]:
+    """The rows under the per-clip ones: a subtotal per collection, then the total.
+
+    The subtotals are here because the footage now comes from cameras at different
+    frame rates, and a single pooled total averages that difference away - which is
+    the thing these tables are read to see. With one collection there is nothing to
+    split and only the total is added.
+    """
+    sources = sorted({r.source for r in results if r.source})
+    rows = [group_row([r for r in results if r.source == s], s) for s in sources]
+    return (rows if len(sources) > 1 else []) + [total_row(results)]
 
 
 def tolerance_note(results: list[ClipResult]) -> str:
@@ -337,7 +358,7 @@ def format_tables(results: list[ClipResult]) -> str:
     each labelled hit, and how far off the correct hits were."""
     if not results:
         return "No clips could be checked.\n"
-    rows = [summary_row(r) for r in results] + [total_row(results)]
+    rows = [summary_row(r) for r in results] + footer_rows(results)
     tolerance = max(r.tolerance for r in results)
 
     lines = [tolerance_note(results), ""]
@@ -360,7 +381,7 @@ def write_summary_csv(path: str, results: list[ClipResult]) -> None:
     The note is two short rows rather than tolerance_note's one sentence, for the same
     reason the titles are short - see SUMMARY_TABLES.
     """
-    rows = [summary_row(r) for r in results] + [total_row(results)]
+    rows = [summary_row(r) for r in results] + footer_rows(results)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", newline="") as f:
         out = csv.writer(f)
@@ -407,6 +428,17 @@ def labelled_clips() -> list[str]:
             if os.path.exists(rally_labels_path(path)):
                 clips.append(path)
     return sorted(clips)
+
+
+def source_of(video_path: str) -> str:
+    """The collection a clip belongs to: the first folder below dataset/.
+
+    Used only to group the count tables. Clips from one collection share a camera, a
+    frame rate and a hall, so a subtotal per collection is the comparison worth
+    having - a DJI row beside a TrackNet row is a 60 fps row beside a 30 fps one.
+    """
+    parts = os.path.relpath(video_path, DATASET_ROOT).split(os.sep)
+    return parts[0] if len(parts) > 1 else ""
 
 
 def detect_clip(video_path: str, labels: dict, classifier) -> tuple:
@@ -468,13 +500,19 @@ def main():
             print(f"[{n}/{len(clips)}] {clip} SKIPPED: {error}", flush=True)
             continue
         results.append(evaluate_clip(clip, labels, tolerance, motion, motion_landing,
-                                     model))
+                                     model, source_of(video_path)))
         print(f"[{n}/{len(clips)}] {clip}", flush=True)
 
     print("\n" + format_tables(results))
+    # Nothing scored means every clip was skipped, which is a fault in what is on
+    # disk rather than a result. Writing here would replace the last good report with
+    # an empty file, so a transient fault would cost the report as well - and the
+    # report is what says whether the pipeline got better or worse.
+    if not results:
+        print(f"nothing scored; {HITS_CSV} and {SUMMARY_CSV} left as they were")
+        return
     write_csv(HITS_CSV, HITS_FIELDS, [row for r in results for row in hit_rows(r)])
-    if results:
-        write_summary_csv(SUMMARY_CSV, results)
+    write_summary_csv(SUMMARY_CSV, results)
     print(f"saved {HITS_CSV} and {SUMMARY_CSV}")
 
 
