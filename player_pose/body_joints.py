@@ -169,7 +169,7 @@ def detect_person_boxes_yolox(frames: list[np.ndarray]) -> list[np.ndarray]:
     """
     global _detector
     if _detector is None:
-        with timing.detail("poses.load_detector"):
+        with timing.span("poses.load_detector"):
             _detector = YOLOX(
                 onnx_model=DETECTOR_URL,
                 model_input_size=DETECTOR_INPUT_SIZE,
@@ -178,7 +178,7 @@ def detect_person_boxes_yolox(frames: list[np.ndarray]) -> list[np.ndarray]:
                 device=POSE_DEVICE,
             )
     detector = _detector
-    with timing.detail("poses.detect", gpu=True):
+    with timing.span("poses.detect", gpu=True):
         return [
             np.asarray(detector(frame), dtype=np.float64).reshape(-1, 4)
             for frame in frames
@@ -238,7 +238,7 @@ def estimate_joints_hrnet(
 
     global _joint_model
     if _joint_model is None:
-        with timing.detail("poses.load_hrnet"):
+        with timing.span("poses.load_hrnet"):
             model = init_model(str(HRNET_CONFIG), str(HRNET_WEIGHTS),
                                device=POSE_DEVICE)
             scope = model.cfg.get("default_scope", "mmpose")
@@ -256,7 +256,7 @@ def estimate_joints_hrnet(
 
     for start in range(0, len(jobs), POSE_BATCH):
         chunk = jobs[start:start + POSE_BATCH]
-        with timing.detail("poses.crop"):
+        with timing.span("poses.crop"):
             data_list = []
             for frame_i, box in chunk:
                 data_info = dict(img=frames[frame_i])
@@ -266,7 +266,7 @@ def estimate_joints_hrnet(
                 data_list.append(pipeline(data_info))
             batch = pseudo_collate(data_list)
 
-        with timing.detail("poses.joints", gpu=True):
+        with timing.span("poses.joints", gpu=True):
             with torch.no_grad():
                 found = model.test_step(batch)
 

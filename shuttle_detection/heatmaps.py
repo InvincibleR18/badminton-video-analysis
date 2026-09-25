@@ -174,15 +174,16 @@ def detect_shuttle_heatmaps_tracknet(
     silent slowdown. Do not set PYTORCH_ENABLE_MPS_FALLBACK, which turns exactly
     that error into a silent slowdown.
     """
-    checkpoint = torch.load(weights_path, map_location="cpu")
-    settings = checkpoint["param_dict"]
-    seq_len, bg_mode = settings["seq_len"], settings["bg_mode"]
-    print(f"  checkpoint: seq_len={seq_len} bg_mode={bg_mode!r} "
-          f"-> {_input_channels(seq_len, bg_mode)} input channels")
+    with timing.span("shuttle.load_model"):
+        checkpoint = torch.load(weights_path, map_location="cpu")
+        settings = checkpoint["param_dict"]
+        seq_len, bg_mode = settings["seq_len"], settings["bg_mode"]
+        print(f"  checkpoint: seq_len={seq_len} bg_mode={bg_mode!r} "
+              f"-> {_input_channels(seq_len, bg_mode)} input channels")
 
-    model = TrackNet(in_dim=_input_channels(seq_len, bg_mode), out_dim=seq_len)
-    model.load_state_dict(checkpoint["model"])
-    model.eval().to(device)
+        model = TrackNet(in_dim=_input_channels(seq_len, bg_mode), out_dim=seq_len)
+        model.load_state_dict(checkpoint["model"])
+        model.eval().to(device)
 
     n_frames = len(frames)
     if n_frames < seq_len:
@@ -195,7 +196,7 @@ def detect_shuttle_heatmaps_tracknet(
     # hands Pillow a contiguous array, the resize releases the interpreter lock:
     # measured 8 threads at 3.7 ms/frame against 21.7 on one. map keeps the input
     # order, so the stack is the same array it always was.
-    with timing.detail("shuttle.resize"):
+    with timing.span("shuttle.resize"):
         with ThreadPoolExecutor(max_workers=RESIZE_THREADS) as pool:
             frames_chw = np.stack(list(
                 pool.map(lambda f: np.moveaxis(to_model_size(f), -1, 0), frames)
@@ -205,11 +206,16 @@ def detect_shuttle_heatmaps_tracknet(
     starts = _window_starts(n_frames, seq_len, window_step)
     weights = _window_weights(seq_len)
 
+    # A full forward pass on the CPU, every rally, to print one diagnostic number.
+    # Timed separately so the cost of that canary is visible rather than hidden
+    # inside the stage total.
     if check_against_cpu:
-        _report_gpu_agrees_with_cpu(
-            model, _build_window(frames_chw, median_chw, starts[0], seq_len, bg_mode),
-            device,
-        )
+        with timing.span("shuttle.cpu_check"):
+            _report_gpu_agrees_with_cpu(
+                model,
+                _build_window(frames_chw, median_chw, starts[0], seq_len, bg_mode),
+                device,
+            )
 
     # Every frame is predicted once per window it appears in. Accumulate the
     # weighted predictions and divide by the weight actually accumulated, which
@@ -220,18 +226,18 @@ def detect_shuttle_heatmaps_tracknet(
     started = time.perf_counter()
     for batch_no, batch_start in enumerate(range(0, len(starts), batch_size)):
         batch = starts[batch_start:batch_start + batch_size]
-        with timing.detail("shuttle.build"):
+        with timing.span("shuttle.build"):
             stacked = np.stack([
                 _build_window(frames_chw, median_chw, s, seq_len, bg_mode)
                 for s in batch
             ])
-        with timing.detail("shuttle.copy"):
+        with timing.span("shuttle.copy"):
             on_device = torch.from_numpy(stacked).to(device)
-        with timing.detail("shuttle.forward", gpu=True):
+        with timing.span("shuttle.forward", gpu=True):
             with torch.no_grad():
                 predicted = model(on_device).cpu().numpy()
 
-        with timing.detail("shuttle.accumulate"):
+        with timing.span("shuttle.accumulate"):
             for window_start, heatmaps in zip(batch, predicted):
                 for position in range(seq_len):
                     frame_i = window_start + position
@@ -241,20 +247,21 @@ def detect_shuttle_heatmaps_tracknet(
         if batch_no == 0:
             _report_speed(started, len(batch), len(starts), n_frames, seq_len)
 
-    total /= weight_used[:, None, None]
+    with timing.span("shuttle.peaks"):
+        total /= weight_used[:, None, None]
 
     # One heatmap pixel stands for a block of x_scale by y_scale video pixels,
     # so scaling the index alone lands on that block's top-left corner. Adding
     # half a pixel before scaling and taking half a pixel off after moves it to
     # the block's centre, which is what the index actually represents.
-    x_scale, y_scale = width / MODEL_WIDTH, height / MODEL_HEIGHT
-    peaks = []
-    for frame_i, heatmap in enumerate(total):
-        y, x = np.unravel_index(int(heatmap.argmax()), heatmap.shape)
-        peaks.append(ShuttlePeak(frame_i,
-                                 (x + 0.5) * x_scale - 0.5,
-                                 (y + 0.5) * y_scale - 0.5,
-                                 float(heatmap[y, x])))
+        x_scale, y_scale = width / MODEL_WIDTH, height / MODEL_HEIGHT
+        peaks = []
+        for frame_i, heatmap in enumerate(total):
+            y, x = np.unravel_index(int(heatmap.argmax()), heatmap.shape)
+            peaks.append(ShuttlePeak(frame_i,
+                                     (x + 0.5) * x_scale - 0.5,
+                                     (y + 0.5) * y_scale - 0.5,
+                                     float(heatmap[y, x])))
     return total, peaks
 
 

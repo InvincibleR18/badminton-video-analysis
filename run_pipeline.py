@@ -148,6 +148,10 @@ from utils import (
 DATASET_ROOT = "dataset"
 DATASET = f"{DATASET_ROOT}/TrackNetV2_dataset"
 OUT_ROOT = "out"
+
+# The stages, in the order they run. Named once because three things iterate them:
+# the timing columns, the printed line, and the performance report.
+STAGES = ("load", "court", "shuttle", "poses", "hits", "attr", "outcome", "demo")
 DEMO_ROOT = f"{OUT_ROOT}/Demo Videos"
 WEIGHTS_PATH = "weights/ckpts/TrackNet_best.pt"
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -379,17 +383,24 @@ def run_background(video_path: str, out_dir: str, calibration=None):
     inputs_dir = f"{out_dir}/inputs"
     os.makedirs(inputs_dir, exist_ok=True)
 
-    frames = sample_frames(video_path, **BACKGROUND_SAMPLING)
+    with timing.span("load.background.sample"):
+        frames = sample_frames(video_path, **BACKGROUND_SAMPLING)
     if calibration is not None:
-        matrix, coefficients = calibration[0], calibration[1]
-        maps = undistort_maps(matrix, coefficients,
-                              frames[0].shape[1], frames[0].shape[0])
-        frames = [undistort_with_maps(frame, maps) for frame in frames]
-    for i, frame in enumerate(frames):
-        cv2.imwrite(f"{inputs_dir}/input_frame_{i:02d}.png", frame)
+        with timing.span("load.background.undistort"):
+            matrix, coefficients = calibration[0], calibration[1]
+            maps = undistort_maps(matrix, coefficients,
+                                  frames[0].shape[1], frames[0].shape[0])
+            frames = [undistort_with_maps(frame, maps) for frame in frames]
+    # Forty full-size PNGs, written so the median can be checked against what went
+    # into it. A diagnostic, not an input to any stage - and timed separately
+    # because PNG encoding is not cheap and nothing downstream needs it.
+    with timing.span("load.background.write_pngs"):
+        for i, frame in enumerate(frames):
+            cv2.imwrite(f"{inputs_dir}/input_frame_{i:02d}.png", frame)
 
-    background = isolate_static_background_median(frames)
-    cv2.imwrite(f"{out_dir}/background.png", background)
+    with timing.span("load.background.median"):
+        background = isolate_static_background_median(frames)
+        cv2.imwrite(f"{out_dir}/background.png", background)
     return background
 
 
@@ -423,16 +434,21 @@ def run_court(background, out_dir: str, row: dict) -> Court | None:
                   + glob(f"{out_dir}/court_corners_zoom.png")):
         os.remove(stale)
 
-    mask = create_line_mask_by_local_contrast(background)
-    cv2.imwrite(f"{out_dir}/mask.png", mask)
+    with timing.span("court.mask"):
+        mask = create_line_mask_by_local_contrast(background)
+    with timing.span("court.draw"):
+        cv2.imwrite(f"{out_dir}/mask.png", mask)
 
-    segments = detect_line_segments_hough(mask)
-    picture = background.copy()
-    for x1, y1, x2, y2 in segments:
-        cv2.line(picture, (x1, y1), (x2, y2), (0, 0, 255), 2)
-    cv2.imwrite(f"{out_dir}/segments.png", picture)
+    with timing.span("court.segments"):
+        segments = detect_line_segments_hough(mask)
+    with timing.span("court.draw"):
+        picture = background.copy()
+        for x1, y1, x2, y2 in segments:
+            cv2.line(picture, (x1, y1), (x2, y2), (0, 0, 255), 2)
+        cv2.imwrite(f"{out_dir}/segments.png", picture)
 
-    merged = merge_collinear_segments(segments, mask)
+    with timing.span("court.merge"):
+        merged = merge_collinear_segments(segments, mask)
     picture = background.copy()
     for line in merged:
         (x1, y1), (x2, y2) = line.extent
@@ -445,7 +461,8 @@ def run_court(background, out_dir: str, row: dict) -> Court | None:
     row["lines_found"] = len(merged)
 
     try:
-        court = select_court_boundary(merged, mask)
+        with timing.span("court.select"):
+            court = select_court_boundary(merged, mask)
     except CourtCalibrationError as error:
         row["court_ok"] = 0
         row["error"] = f"court: {error}"
@@ -518,14 +535,19 @@ def run_shuttle(frames, background, fps: float, out_dir: str, row: dict):
         heatmaps, track = detect_shuttle_heatmaps_tracknet(
             frames, background, WEIGHTS_PATH, window_step=WINDOW_STEP
         )
-        write_shuttle_track(track_path, track)
-        writer = cv2.VideoWriter(
-            f"{out_dir}/heatmaps.mp4", cv2.VideoWriter_fourcc(*"mp4v"), fps,
-            (MODEL_WIDTH * 2, MODEL_HEIGHT),
-        )
-        for i, (frame, heatmap, peak) in enumerate(zip(frames, heatmaps, track)):
-            writer.write(frame_beside_heatmap(frame, heatmap, i, peak))
-        writer.release()
+        with timing.span("shuttle.write_track"):
+            write_shuttle_track(track_path, track)
+        # A diagnostic video, the only place the detector's uncertainty is visible.
+        # Timed apart from the detection because it is the one part of this stage
+        # nothing downstream reads.
+        with timing.span("shuttle.heatmap_video"):
+            writer = cv2.VideoWriter(
+                f"{out_dir}/heatmaps.mp4", cv2.VideoWriter_fourcc(*"mp4v"), fps,
+                (MODEL_WIDTH * 2, MODEL_HEIGHT),
+            )
+            for i, (frame, heatmap, peak) in enumerate(zip(frames, heatmaps, track)):
+                writer.write(frame_beside_heatmap(frame, heatmap, i, peak))
+            writer.release()
 
     confidence = np.array([p.confidence for p in track])
     row["shuttle_median_conf"] = round(float(np.median(confidence)), 3)
@@ -561,17 +583,20 @@ def run_poses(frames, court, fps: float, out_dir: str, row: dict):
         print("    poses: reusing cached poses")
     else:
         boxes_per_frame = detect_person_boxes_yolox(frames)
-        on_court = [keep_boxes_on_court(b, court) for b in boxes_per_frame]
+        with timing.span("poses.filter_court"):
+            on_court = [keep_boxes_on_court(b, court) for b in boxes_per_frame]
         people_per_frame = estimate_joints(frames, on_court)
 
-        assignments = []
-        for i, (kept, people) in enumerate(zip(on_court, people_per_frame)):
-            near, far = assign_near_far(people, court)
-            assignments.append(
-                PlayerPoses(frame=i, near=near, far=far, n_on_court=len(kept))
-            )
-        players = carry_forward_missing(assignments)
-        write_player_poses(poses_path, players)
+        with timing.span("poses.assign"):
+            assignments = []
+            for i, (kept, people) in enumerate(zip(on_court, people_per_frame)):
+                near, far = assign_near_far(people, court)
+                assignments.append(
+                    PlayerPoses(frame=i, near=near, far=far, n_on_court=len(kept))
+                )
+            players = carry_forward_missing(assignments)
+        with timing.span("poses.write"):
+            write_player_poses(poses_path, players)
 
     def seen(role: str) -> float:
         """Frames where this player was actually detected, not carried over."""
@@ -839,32 +864,40 @@ def write_demo_video(frames, fps: float, track, court, players, events, landing,
     event_frames = {e.frame for e in events}
     hits = hit_timelines(marks, events, verdicts, landing, model_hits)
 
+    # Drawing and encoding are timed apart because they are different problems:
+    # every frame's overlays are independent of every other frame's, while the
+    # encoder must be fed in order. Only one of the two could ever be parallelised,
+    # and the split says which is worth the attempt.
     def compose(index: int, show_verdict: bool):
-        image = demo_frame(
-            frames[index], track, index, court,
-            poses_by_frame.get(index), banners.get(index),
-            landing=landing is not None and index == landing.frame,
-            verdict=(call, outcome, no_call) if show_verdict else None,
-            trail=trail,
-        )
-        if SHOW_DIAGNOSTICS:
-            draw_diagnostic_panel(image, diagnostic_rows(
-                index, track, poses_by_frame.get(index), motion, model, event_frames,
-                hits), frame=index)
+        with timing.span("demo.draw"):
+            image = demo_frame(
+                frames[index], track, index, court,
+                poses_by_frame.get(index), banners.get(index),
+                landing=landing is not None and index == landing.frame,
+                verdict=(call, outcome, no_call) if show_verdict else None,
+                trail=trail,
+            )
+            if SHOW_DIAGNOSTICS:
+                draw_diagnostic_panel(image, diagnostic_rows(
+                    index, track, poses_by_frame.get(index), motion, model,
+                    event_frames, hits), frame=index)
         return image
 
     writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps,
                              (width, height))
     for index in range(len(frames)):
-        writer.write(compose(index, verdict_from is not None and index >= verdict_from))
+        image = compose(index, verdict_from is not None and index >= verdict_from)
+        with timing.span("demo.encode"):
+            writer.write(image)
     # The verdict is forced on for the hold rather than inherited from the last frame,
     # because a landing in the final half second never reaches verdict_from at all and
     # that is exactly the clip whose ending needs to be readable. A clip with no landing
     # never reaches it either, and the hold is the one place that says why.
     closing = compose(len(frames) - 1, True)
-    for _ in range(round(END_HOLD_SECONDS * fps)):
-        writer.write(closing)
-    writer.release()
+    with timing.span("demo.encode"):
+        for _ in range(round(END_HOLD_SECONDS * fps)):
+            writer.write(closing)
+        writer.release()
 
 
 def read_labels_for_panel(video_path: str, n_frames: int, row: dict) -> list[dict] | None:
@@ -936,6 +969,99 @@ def write_hits_csv(path: str, events, candidates, track, landing=None) -> None:
                           int(c.selected and c.frame == at_landing)])
 
 
+def write_performance(path: str, clip: str, frames: int, spans) -> None:
+    """One row per timed region of this clip, plus a readable table for the run.
+
+    Written after every clip rather than at the end, for the same reason the
+    summary is: a run that dies half way keeps what it measured.
+
+    The CSV is the record; performance.txt beside it is the thing to actually read,
+    because a breakdown is only useful aggregated across clips - one clip's numbers
+    are dominated by how long that rally happened to be.
+    """
+    rows = []
+    if os.path.exists(path):
+        with open(path, newline="") as f:
+            rows = [r for r in csv.DictReader(f) if r["clip"] != clip]
+    for label in spans.labels():
+        elapsed = spans.elapsed(label)
+        rows.append({
+            "clip": clip,
+            "frames": frames,
+            "stage": label.split(".")[0],
+            "label": label,
+            "depth": label.count("."),
+            "elapsed_s": round(elapsed, 3),
+            "cpu_s": round(spans.cpu(label), 3),
+            "cores": round(spans.cpu(label) / elapsed, 2) if elapsed > 1e-9 else 0,
+            "gpu_s": round(spans.gpu_within(label), 3),
+            "calls": spans.calls(label),
+        })
+    with open(path, "w", newline="") as f:
+        out = csv.DictWriter(f, fieldnames=list(rows[0]))
+        out.writeheader()
+        out.writerows(rows)
+    write_performance_table(path.replace(".csv", ".txt"), rows)
+
+
+def write_performance_table(path: str, rows: list[dict]) -> None:
+    """The run's breakdown, every stage and its sub-stages, as text.
+
+    Sub-stages are indented under their stage and do not necessarily sum to it -
+    where they fall short, the gap is work inside the stage that no sub-span
+    covers, and that gap is printed rather than left for the reader to notice.
+    """
+    clips = {r["clip"] for r in rows}
+    # One frame count per clip, not per row, or every sub-span would count it again.
+    frames = sum({r["clip"]: int(r["frames"]) for r in rows}.values())
+    total = sum(float(r["elapsed_s"]) for r in rows if int(r["depth"]) == 0)
+
+    def gather(label):
+        picked = [r for r in rows if r["label"] == label]
+        return (sum(float(r["elapsed_s"]) for r in picked),
+                sum(float(r["cpu_s"]) for r in picked),
+                sum(float(r["gpu_s"]) for r in picked),
+                sum(int(r["calls"]) for r in picked))
+
+    lines = [
+        f"{len(clips)} clip(s), {frames} frames, {total / 60:.1f} min of stage time",
+        "",
+        f"{'stage / sub-stage':32} {'min':>7} {'share':>7} {'s/clip':>8} "
+        f"{'ms/frame':>9} {'cores':>6} {'gpu %':>6} {'calls':>7}",
+        "-" * 96,
+    ]
+    for stage in STAGES:
+        elapsed, cpu, gpu, calls = gather(stage)
+        if not elapsed:
+            continue
+        lines.append(
+            f"{stage:32} {elapsed / 60:7.2f} {100 * elapsed / total:6.1f}% "
+            f"{elapsed / len(clips):8.1f} {elapsed / frames * 1000:9.1f} "
+            f"{cpu / elapsed:6.2f} {100 * gpu / elapsed:5.0f}% {calls:7d}")
+        subs = sorted({r["label"] for r in rows if r["stage"] == stage
+                       and int(r["depth"]) > 0},
+                      key=lambda name: -gather(name)[0])
+        covered = 0.0
+        for name in subs:
+            e, c, g, n = gather(name)
+            covered += e
+            lines.append(
+                f"  {name[len(stage) + 1:]:30} {e / 60:7.2f} "
+                f"{100 * e / total:6.1f}% {e / len(clips):8.1f} "
+                f"{e / frames * 1000:9.1f} {c / e if e else 0:6.2f} "
+                f"{100 * g / e if e else 0:5.0f}% {n:7d}")
+        if subs and elapsed - covered > 0.05 * elapsed:
+            gap = elapsed - covered
+            lines.append(f"  {'(not covered by a sub-span)':30} {gap / 60:7.2f} "
+                         f"{100 * gap / total:6.1f}% {gap / len(clips):8.1f} "
+                         f"{gap / frames * 1000:9.1f}")
+    lines += ["-" * 96,
+              f"{'TOTAL':32} {total / 60:7.2f} {100.0:6.1f}% "
+              f"{total / len(clips):8.1f} {total / frames * 1000:9.1f}"]
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 def write_summary(path: str, rows: list[dict]) -> None:
     """The table across clips, one row per clip, rewritten after each clip finishes.
 
@@ -968,19 +1094,23 @@ def process_clip(video_path: str) -> dict:
     with timing.clip(spans):
         row = _run_stages(video_path)
     row["t_wall"] = round(spans.wall(), 1)
-    for name in ("load", "court", "shuttle", "poses", "hits", "attr",
-                 "outcome", "demo"):
-        seconds = spans.busy(name)
+    for name in STAGES:
+        seconds = spans.elapsed(name)
         row[f"t_{name}"] = round(seconds, 1) if seconds else ""
-    # Only the detail spans know which work ended on the GPU, so without them
-    # there is nothing to measure and these stay blank. Reporting 0 busy and a
-    # full run idle would not be a missing number, it would be a wrong one.
-    if timing.DETAIL:
-        row["gpu_busy"] = round(spans.gpu_busy(), 1)
-        row["gpu_idle"] = round(spans.gpu_idle(), 1)
+        cpu = spans.cpu(name)
+        row[f"c_{name}"] = round(cpu, 1) if seconds else ""
+    row["cpu_total"] = round(spans.total_cpu(), 1)
+    # Average cores in use across the clip. 1.0 means everything ran on one core;
+    # higher means a thread pool did something. This is the column that says
+    # whether nine of the ten cores are idle.
+    row["cores"] = round(spans.total_cpu() / spans.wall(), 2) if spans.wall() else ""
+    row["gpu_busy"] = round(spans.gpu_busy(), 1)
+    row["gpu_idle"] = round(spans.gpu_idle(), 1)
     row["overlap"] = round(spans.overlap(), 1)
-    row["run_peak_rss_gb"] = round(spans.peak_rss_gb(), 2)
+    row["run_peak_rss_gb"] = round(spans.run_peak_rss_gb(), 2)
     spans.write(f"{OUT_ROOT}/{row['clip']}/timing_spans.csv")
+    write_performance(f"{OUT_ROOT}/performance.csv", row["clip"],
+                      int(row["frames"] or 0), spans)
     return row
 
 
@@ -1021,14 +1151,20 @@ def _run_stages(video_path: str) -> dict:
         # speed. gpu_idle is wall clock minus the time the GPU was busy.
         "t_wall": "", "t_load": "", "t_court": "", "t_shuttle": "", "t_poses": "",
         "t_hits": "", "t_attr": "", "t_outcome": "", "t_demo": "",
+        # c_* is CPU seconds for the same stage. t_ minus c_ is time the stage
+        # spent waiting rather than computing - on the GPU, on disk, or on swap.
+        "c_load": "", "c_court": "", "c_shuttle": "", "c_poses": "",
+        "c_hits": "", "c_attr": "", "c_outcome": "", "c_demo": "",
+        "cpu_total": "", "cores": "",
         "gpu_busy": "", "gpu_idle": "", "overlap": "", "run_peak_rss_gb": "",
     }
     out_dir = f"{OUT_ROOT}/{row['clip']}"
 
     try:
       with timing.span('load'):
-        frames = read_all_frames(video_path)
-        fps = cv2.VideoCapture(video_path).get(cv2.CAP_PROP_FPS)
+        with timing.span("load.decode"):
+            frames = read_all_frames(video_path)
+            fps = cv2.VideoCapture(video_path).get(cv2.CAP_PROP_FPS)
         # Before any stage looks at them, so every stage sees one geometry. Correcting
         # only for the court would leave the homography in straightened coordinates
         # and the shuttle and players in bent ones, and the two would disagree
@@ -1044,10 +1180,11 @@ def _run_stages(video_path: str) -> dict:
             # what sent it into swap and made its shuttle stage take 1255s where a
             # 1202-frame rally took 210s. Replacing each element as it is
             # straightened keeps at most one extra frame alive.
-            maps = undistort_maps(calibration[0], calibration[1],
-                                  frames[0].shape[1], frames[0].shape[0])
-            for i, frame in enumerate(frames):
-                frames[i] = undistort_with_maps(frame, maps)
+            with timing.span("load.undistort"):
+                maps = undistort_maps(calibration[0], calibration[1],
+                                      frames[0].shape[1], frames[0].shape[0])
+                for i, frame in enumerate(frames):
+                    frames[i] = undistort_with_maps(frame, maps)
         height, width = frames[0].shape[:2]
         row["frames"], row["fps"] = len(frames), round(fps, 2)
         # Re-read from the video rather than reusing the frames already in memory.
@@ -1182,9 +1319,9 @@ def main():
         # have to step over seconds-per-stage to find the winner.
         print(f"    {row['t_wall']}s total | load {row['t_load']} court {row['t_court']} "
               f"shuttle {row['t_shuttle']} poses {row['t_poses']} demo {row['t_demo']} "
-              + (f"| gpu busy {row['gpu_busy']} idle {row['gpu_idle']} "
-                 if timing.DETAIL else "")
-              + f"| run peak {row['run_peak_rss_gb']} GB", flush=True)
+              f"| cpu {row['cpu_total']}s ({row['cores']} cores) "
+              f"gpu {row['gpu_busy']}s idle {row['gpu_idle']}s "
+              f"| run peak {row['run_peak_rss_gb']} GB", flush=True)
 
     print(f"\nsaved {OUT_ROOT}/summary.csv; demo videos in {DEMO_ROOT}/")
 
