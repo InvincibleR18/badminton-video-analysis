@@ -13,6 +13,7 @@ annotate/   cut_rallies             a session video -> one video per rally
             portrait_to_landscape   a clip filmed upright -> the same clip, letterboxed
             label_rally             a rally's hits and landing, marked by hand
 evaluate/   evaluate_hits           the pipeline's hits scored against those labels
+            evaluate_outcome        the pipeline's winner scored against those labels
 ```
 
 Those are run as modules, because a script inside a folder cannot import the
@@ -23,6 +24,7 @@ venv/bin/python -m annotate.cut_rallies <match video>
 venv/bin/python -m annotate.portrait_to_landscape <clip.mp4 or folder of clips>
 venv/bin/python -m annotate.label_rally <clip.mp4>
 venv/bin/python -m evaluate.evaluate_hits
+venv/bin/python -m evaluate.evaluate_outcome
 venv/bin/python -m court_detection.diagnose_court <video> [frame]
 ```
 
